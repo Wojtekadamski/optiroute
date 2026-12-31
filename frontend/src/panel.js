@@ -17,6 +17,7 @@ async function request(path,options={}){
   if(options.body && !(options.body instanceof FormData))headers.set('Content-Type','application/json');
   const res=await fetch(path,{...options,headers,cache:'no-store'});
   if(res.status===401){logout();throw Error('Sesja wygasła');}
+  if(res.status===429)throw Error('Zbyt wiele zapytań. Odczekaj chwilę i odśwież listę.');
   if(!res.ok){const data=await res.json().catch(()=>({}));throw Error(typeof data.detail==='string'?data.detail:'Nieprawidłowe dane lub brak dostępu');}
   return res;
 }
