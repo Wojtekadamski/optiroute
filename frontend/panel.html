@@ -34,10 +34,10 @@
   <h2>Nowe zlecenie</h2><form id="requestForm">
     <label>Tytuł<input name="title" required maxlength="160" placeholder="np. Serwis urządzenia"></label>
     <label>Adres<input name="location" required maxlength="500" placeholder="Ulica, numer, miasto"></label>
-    <label id="customerField" hidden>Klient (opcjonalnie)<select name="customer_id"><option value="">Punkt bez klienta</option></select></label>
+    <label id="customerField" hidden>Klient (opcjonalnie)<select name="customer_id" aria-label="Klient (opcjonalnie)"><option value="">Punkt bez klienta</option></select></label>
     <label>Opis<textarea name="description" rows="3" maxlength="4000"></textarea></label>
     <div class="fields"><label>Od<input type="datetime-local" name="scheduled_start"></label><label>Do<input type="datetime-local" name="scheduled_end"></label></div>
-    <div class="fields"><label>Czas obsługi (min)<input type="number" name="service_minutes" value="30" min="1" max="480"></label><label>Priorytet<select name="priority"><option value="1">Niski</option><option value="2" selected>Normalny</option><option value="3">Wysoki</option></select></label></div>
+    <div class="fields"><label>Czas obsługi (min)<input type="number" name="service_minutes" value="30" min="1" max="480"></label><label>Priorytet<select name="priority" aria-label="Priorytet"><option value="1">Niski</option><option value="2" selected>Normalny</option><option value="3">Wysoki</option></select></label></div>
     <button>Dodaj zlecenie</button>
   </form>
 </section>
@@ -45,7 +45,7 @@
   <div class="fields"><label>Imię<input name="name" required maxlength="160"></label><label>Nazwisko<input name="surname" required maxlength="160"></label></div>
   <label>E-mail<input name="email" type="email" required></label>
   <label>Hasło początkowe (min. 12 znaków)<input name="password" type="password" minlength="12" maxlength="128" required autocomplete="new-password"></label>
-  <label>Rola<select name="role"><option value="driver">Kurier / serwisant</option><option value="coordinator">Koordynator</option><option value="user">Klient</option></select></label>
+  <label>Rola<select name="role" aria-label="Rola"><option value="driver">Kurier / serwisant</option><option value="coordinator">Koordynator</option><option value="user">Klient</option></select></label>
   <button>Dodaj użytkownika</button>
 </form></section>
 <section><h2>Moje konto</h2><form id="passwordForm"><label>Stare hasło<input type="password" name="old_password" required autocomplete="current-password"></label><label>Nowe hasło<input type="password" name="new_password" required minlength="12" maxlength="128" autocomplete="new-password"></label><button>Zmień hasło</button></form></section>
