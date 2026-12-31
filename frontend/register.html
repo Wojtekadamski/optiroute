@@ -120,10 +120,11 @@
         <div id="msgBox" class="message"></div>
 
         <form id="registerForm">
+            <input id="organization_name" placeholder="Nazwa firmy" required maxlength="160">
             <input type="name" id="name" placeholder="Name" required>
             <input type="surname" id="surname" placeholder="Surname" required>
             <input type="email" id="email" placeholder="Adres email" required>
-            <input type="password" id="password" placeholder="Hasło (min. 5 znaków)" required minlength="5">
+            <input type="password" id="password" placeholder="Hasło (min. 12 znaków)" required minlength="12">
             <input type="password" id="confirmPassword" placeholder="Powtórz hasło" required>
             <button type="submit">Zarejestruj się</button>
         </form>
@@ -159,11 +160,11 @@
             }
 
             try {
-                const apiBase = window.location.hostname === 'localhost' ? 'http://localhost:8001' : window.location.origin;
+                const apiBase = window.location.origin + '/api/auth';
                 const response = await fetch(apiBase + '/register', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name: name, surname: surname, email: email, password: password })
+                    body: JSON.stringify({ name: name, surname: surname, email: email, password: password, organization_name: document.getElementById("organization_name").value })
                 });
 
                 if (response.ok) {

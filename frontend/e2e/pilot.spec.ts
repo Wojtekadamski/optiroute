@@ -1,0 +1,64 @@
+import {test, expect} from '@playwright/test';
+
+const password='Only synthetic test password 2026';
+const prefix='opti-'+Date.now();
+const ownerEmail=prefix+'-owner@example.com';
+const driverEmail=prefix+'-driver@example.com';
+const customerEmail=prefix+'-customer@example.com';
+
+test('company signup, customer request, dispatch, mobile completion and history',async({browser})=>{
+  const owner=await browser.newPage({viewport:{width:1280,height:800}});
+  const customer=await browser.newPage({viewport:{width:375,height:812}});
+  const driver=await browser.newPage({viewport:{width:375,height:812}});
+  const errors:string[]=[];
+  for(const p of [owner,customer,driver])p.on('pageerror',e=>errors.push(e.message));
+  const login=async(p:typeof owner,email:string)=>{
+    await p.goto('/login.html');await p.locator('#email').fill(email);
+    await p.locator('#password').fill(password);await p.getByRole('button',{name:'Zaloguj się',exact:true}).click();
+    await expect(p.locator('#profile')).toContainText('Testowa Firma',{timeout:15_000});
+  };
+  await owner.goto('/register.html');
+  await owner.locator('#organization_name').fill('Testowa Firma');
+  await owner.locator('#name').fill('Test');await owner.locator('#surname').fill('Właściciel');
+  await owner.locator('#email').fill(ownerEmail);await owner.locator('#password').fill(password);
+  await owner.locator('#confirmPassword').fill(password);
+  await owner.getByRole('button',{name:'Zarejestruj się',exact:true}).click();
+  await expect(owner).toHaveURL(/login\.html/,{timeout:15_000});
+  await login(owner,ownerEmail);
+  const createMember=async(email:string,role:string,name:string)=>{
+    const form=owner.locator('#teamForm');
+    await form.getByLabel('Imię',{exact:true}).fill(name);
+    await form.getByLabel('Nazwisko',{exact:true}).fill('Testowy');
+    await form.getByLabel('E-mail',{exact:true}).fill(email);
+    await form.getByLabel('Hasło początkowe (min. 12 znaków)').fill(password);
+    await form.getByLabel('Rola',{exact:true}).selectOption(role);
+    await form.getByRole('button',{name:'Dodaj użytkownika'}).click();
+    await expect(owner.locator('#team')).toContainText(name+' Testowy');
+  };
+  await createMember(driverEmail,'driver','Kurier');
+  await createMember(customerEmail,'user','Klient');
+  await login(customer,customerEmail);
+  const form=customer.locator('#requestForm');await form.getByLabel('Tytuł').fill('Wizyta demonstracyjna');
+  await form.getByLabel('Adres').fill('Testowy adres, Wrocław');
+  await form.getByRole('button',{name:'Dodaj zlecenie'}).click();
+  await expect(customer.locator('#orders')).toContainText('Wizyta demonstracyjna');
+  await owner.getByRole('button',{name:'Odśwież',exact:true}).click();
+  const order=owner.locator('#orders article').filter({hasText:'Wizyta demonstracyjna'});
+  await expect(order).toBeVisible();
+  await order.getByLabel('Przypisz pracownika').selectOption({label:'Kurier Testowy'});
+  await order.getByRole('button',{name:'Przypisz',exact:true}).click();
+  await expect(order).toContainText('Przypisane');
+  await login(driver,driverEmail);
+  const visit=driver.locator('#orders article').filter({hasText:'Wizyta demonstracyjna'});
+  await expect(visit).toContainText('Przypisane');await visit.getByRole('button',{name:'Rozpocznij'}).click();
+  await expect(visit).toContainText('W realizacji');await visit.getByRole('button',{name:'Zakończ'}).click();
+  await expect(visit).toContainText('Zakończone');
+  await customer.getByRole('button',{name:'Odśwież',exact:true}).click();
+  const clientOrder=customer.locator('#orders article').filter({hasText:'Wizyta demonstracyjna'});
+  await expect(clientOrder).toContainText('Zakończone');
+  await clientOrder.getByRole('button',{name:'Historia'}).click();
+  await expect(clientOrder).toContainText('W realizacji');
+  for(const p of [customer,driver])expect(await p.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(377);
+  expect(errors).toEqual([]);
+  await owner.close();await customer.close();await driver.close();
+});

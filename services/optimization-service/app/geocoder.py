@@ -1,82 +1,33 @@
-import httpx
-import time
-import os
+"""Configurable compliant geocoder; public Nominatim is not a production default."""
+import hashlib
 import json
+import os
+from urllib.parse import urlparse
+import httpx
 import redis
-from typing import Optional, Tuple
 
-# URL do API Nominatim
-NOMINATIM_API_URL = "https://nominatim.openstreetmap.org/search"
-# Nominatim wymaga, abyśmy się przedstawili (User-Agent). Wpisz tu nazwę swojego projektu.
-HEADERS = {"User-Agent": "OptiRoute-Project (wwada-studia)"}
-
-# Redis cache
-REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379")
-redis_client = redis.from_url(REDIS_URL) 
-
-def geocode_address(address: str) -> Optional[Tuple[float, float]]:
-    """
-    Zamienia adres tekstowy na współrzędne (latitude, longitude)
-    używając API Nominatim z cache Redis.
-
-    Zwraca (lat, lon) lub None, jeśli się nie uda.
-    """
-    cache_key = f"geocode:{address}"
-    
-    # Sprawdź cache
-    cached = redis_client.get(cache_key)
-    if cached:
-        try:
-            data = json.loads(cached)
-            if data:
-                return (data[0], data[1])
-            else:
-                return None
-        except json.JSONDecodeError:
-            pass  # Kontynuuj do API
-    
-    params = {
-        'q': address,
-        'format': 'json',
-        'limit': 1
-    }
-    
+def geocode_address(address):
+    base=os.environ.get("GEOCODER_BASE_URL","").rstrip("/")
+    if not base:
+        raise RuntimeError("Geocoding provider not configured")
+    parsed=urlparse(base)
+    if parsed.scheme not in {"https","http"} or not parsed.hostname or parsed.hostname.lower()=="nominatim.openstreetmap.org":
+        raise RuntimeError("Configure a private or licensed geocoding service")
+    # Provider URL is admin configuration, not user input.
+    cache=redis.from_url(os.environ.get("REDIS_URL","redis://redis:6379"),
+                         socket_connect_timeout=2,socket_timeout=2)
+    key="geocode:"+hashlib.sha256((base+"\0"+address).encode()).hexdigest()
     try:
-        with httpx.Client(headers=HEADERS) as client:
-            response = client.get(NOMINATIM_API_URL, params=params, timeout=10.0)
-            
-            # Rzuć błędem, jeśli API zwróciło 4xx lub 5xx
-            response.raise_for_status() 
-            
-            data = response.json()
-            
-            if data:
-                # Zwróć (latitude, longitude)
-                lat = float(data[0]['lat'])
-                lon = float(data[0]['lon'])
-                # Zapisz do cache na 24 godziny
-                redis_client.setex(cache_key, 86400, json.dumps([lat, lon]))
-                return (lat, lon)
-            else:
-                # Nie znaleziono adresu, zapisz None do cache
-                redis_client.setex(cache_key, 86400, json.dumps(None))
-                return None
-
-    except httpx.HTTPStatusError as e:
-        print(f"Błąd HTTP podczas geokodowania '{address}': {e.response.status_code}")
-        return None
-    except Exception as e:
-        print(f"Nieoczekiwany błąd podczas geokodowania '{address}': {e}")
-        return None
-
-if __name__ == '__main__':
-    # Szybki test, który możesz uruchomić ręcznie (jeśli chcesz)
-    addr = "Krakowska 1, Wrocław"
-    coords = geocode_address(addr)
-    print(f"Adres: {addr}\nWspółrzędne: {coords}")
-    
-    time.sleep(1) # Czekamy 1s (polityka Nominatim)
-    
-    addr = "Nieistniejący Adres 12345"
-    coords = geocode_address(addr)
-    print(f"Adres: {addr}\nWspółrzędne: {coords}")
+        cached=cache.get(key)
+        if cached:return tuple(json.loads(cached))
+    except (redis.RedisError,ValueError):pass
+    with httpx.Client(timeout=10.0,headers={"User-Agent":"OptiRoute/2.0"}) as client:
+        response=client.get(base+"/search",params={"q":address,"format":"json","limit":1})
+        response.raise_for_status()
+        data=response.json()
+    if not isinstance(data,list) or not data:return None
+    lat,lon=float(data[0]["lat"]),float(data[0]["lon"])
+    if not (-90<=lat<=90 and -180<=lon<=180):raise ValueError("Invalid coordinates")
+    try:cache.setex(key,86400,json.dumps([lat,lon]))
+    except redis.RedisError:pass
+    return lat,lon

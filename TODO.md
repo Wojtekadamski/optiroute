@@ -1,5 +1,8 @@
 # TODO - Plany i kolejne etapy prac
 
+**Aktualny plan produkcyjny (etap 1):** [roadmapa](docs/production-roadmap.md).
+Poniższa lista jest historycznym planem pierwotnego prototypu.
+
 Ten plik zawiera propozycje kolejnych etapów prac nad projektem OptiRoute. Będzie on używany do planowania, priorytetyzacji i śledzenia postępu.
 
 Format:

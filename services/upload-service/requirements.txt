@@ -1,7 +1,2 @@
-fastapi==0.103.1
-uvicorn==0.23.2
-python-multipart==0.0.6
-sqlalchemy==2.0.21
-psycopg2-binary==2.9.7
-pika==1.3.2
-python-dotenv==1.0.0
+-r /app/shared-requirements.txt
+pika>=1.3,<2

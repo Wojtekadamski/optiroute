@@ -37,7 +37,7 @@ function UploadComponent({ onUploadSuccess, onError }: UploadProps) {
       // Nginx przekieruje to zapytanie
       const response = await axios.post('/api/v1/upload', formData, {
         headers: {
-          'Content-Type': 'multipart/form-data',
+          Authorization: `Bearer ${sessionStorage.getItem('optiroute_token') || ''}`,
         },
       });
 
@@ -51,7 +51,7 @@ function UploadComponent({ onUploadSuccess, onError }: UploadProps) {
       } else {
         onError('Nie można połączyć się z serwerem.');
       }
-      console.error(err);
+      // Avoid logging request headers or route data.
       setIsLoading(false);
     }
   }, [onUploadSuccess, onError]);

@@ -1,0 +1,38 @@
+# Private pilot deployment on a host you control (not yet for live customer data).
+# Set a DNS A/AAAA record and OPTIROUTE_DOMAIN; open host TCP 80/443.
+services:
+  auth-service:
+    environment:
+      ALLOW_PUBLIC_SIGNUP: "false"
+    restart: unless-stopped
+  upload-service:
+    restart: unless-stopped
+  results-service:
+    restart: unless-stopped
+  postgres:
+    restart: unless-stopped
+  rabbitmq:
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
+  frontend:
+    restart: unless-stopped
+  nginx:
+    restart: unless-stopped
+  edge:
+    image: caddy:2-alpine
+    environment:
+      OPTIROUTE_DOMAIN: ${OPTIROUTE_DOMAIN:?Set a real domain in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [nginx]
+    restart: unless-stopped
+    networks: [frontend_net]
+volumes:
+  caddy_data:
+  caddy_config:

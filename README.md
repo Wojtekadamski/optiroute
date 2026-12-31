@@ -1,261 +1,89 @@
-## OptiRoute
+# OptiRoute
 
-##EDIT: 
-Dawid -> dodany został serwis autentykacyjny z haszowaniem, panele do rejestracji i logowania oraz load-screen. Po zalogowaniu sesja powinna trwać 3minuty. 
+Platforma dla firm świadczących usługi terenowe: kurierów, serwisantów i
+dostawców. Docelowo obsługuje zgłoszenia klientów, dyspozycję, harmonogram
+i optymalizację tras oraz potwierdzanie realizacji.
 
-Kompleksowy projekt demonstracyjny implementujący architekturę mikroserwisów do obsługi przesyłania, optymalizacji tras i agregacji wyników.
+## Etap 1 — lokalna wersja testowa
 
-Projekt zawiera frontend (React + Vite) oraz kilka usług backendowych w Pythonie, uruchamianych za pomocą Docker Compose.
+**Nie jest jeszcze gotowa do publicznego wdrożenia z prawdziwymi danymi.**
+Ten etap zastępuje otwarte API prototypu izolacją firm i rolami oraz pozwala
+przetestować pełny obieg zgłoszenia w odizolowanym środowisku:
 
-### Status projektu (na dzień 3 listopada 2025)
+1. Zarejestruj nową firmę (konto właściciela).
+2. Właściciel tworzy w swoim panelu konta koordynatora, kuriera/serwisanta
+   i klienta. Klient na razie nie dołącza sam do istniejącej firmy.
+3. Klient tworzy własne zgłoszenie; koordynator może dodać punkt albo zlecenie
+   dla klienta swojej firmy, ustawić priorytet, czas obsługi i okno wizyty.
+4. Właściciel/koordynator przypisuje pracownika. Pracownik rozpoczyna
+   i kończy realizację. Klient śledzi stan, a uczestnicy widzą historię.
+5. Pracownik może wyeksportować adresy własnych aktywnych zleceń i zlecić
+   obliczenie kolejności. Router wymaga skonfigurowanego, zgodnego z warunkami
+   licencji geokodera i nowego klucza TomTom. Bez nich zadanie kończy się
+   uczciwym komunikatem, nie fikcyjną trasą.
 
-#### Zaimplementowane funkcjonalności:
-- ✅ Podstawowa struktura mikroserwisów
-- ✅ Upload plików CSV z adresami (drag & drop)
-- ✅ Geokodowanie adresów (Nominatim API)
-- ✅ Kolejkowanie zadań (RabbitMQ)
-- ✅ System śledzenia statusu zadań w czasie rzeczywistym
-- ✅ Integracja z TomTom Routing API (optymalizacja + geometria trasy)
-- ✅ Agregacja danych środowiskowych (pogoda, jakość powietrza)
-- ✅ Interaktywna wizualizacja tras z react-leaflet
-- ✅ Obliczanie i wizualizacja zoptymalizowanej kolejności przystanków
-- ✅ Podgląd szczegółowych informacji o trasie (czas, dystans)
-- ✅ Obsługa błędów geokodowania i API
-- ✅ Persystencja danych w PostgreSQL
-- ✅ Load balancing i reverse proxy (Nginx)
+Pracujemy na pojedynczym koncie w jednej firmie. W kolejnej wersji zaproszenia
+i członkostwa wielu firm, weryfikacja e-mail, sesje odnawialne, kosztorys,
+harmonogram tras, przesunięcia wizyt, ograniczenia pracy i powiadomienia.
 
-#### Modyfikatory tras:
-System uwzględnia następujące czynniki wpływające na czas przejazdu:
-- Opady deszczu: +20% do czasu przejazdu
-- Opady śniegu: +30% do czasu przejazdu
-- Silny wiatr (>10 m/s): +10% do czasu przejazdu
-- Zła jakość powietrza (PM2.5 > 50): +10% do czasu przejazdu
-- Bardzo zła jakość powietrza (PM10 > 100): +15% do czasu przejazdu
+## Uruchomienie lokalne (Docker Compose v2)
 
-#### W trakcie rozwoju:
-- 🚧 Optymalizacja wydajności geokodowania
-- 🚧 Rozszerzenie modyfikatorów tras
-- 🚧 Testy jednostkowe i integracyjne
-- 🚧 Dokumentacja API (Swagger/OpenAPI)
-
-## Zawartość repozytorium
-
-### Struktura projektu
-- `frontend/` — aplikacja kliencka napisana w TypeScript z Vite
-  - Interfejs użytkownika z obsługą drag-and-drop plików CSV
-  - Interaktywna mapa z użyciem react-leaflet
-  - Śledzenie statusu zadań w czasie rzeczywistym
-  - Wizualizacja zoptymalizowanych tras
-
-### Serwisy backendowe
-- `services/upload-service/` 
-  - Przyjmowanie i walidacja plików CSV
-  - Integracja z PostgreSQL do śledzenia zadań
-  - Kolejkowanie w RabbitMQ
-  - Obsługa współdzielonych wolumenów
-
-- `services/optimization-service/`
-  - Geokodowanie adresów (Nominatim API)
-  - Optymalizacja tras (TomTom Routing API)
-  - Worker do przetwarzania zadań z kolejki
-  - Aktualizacja statusów i wyników
-
-- `services/data-aggregator-service/`
-  - Integracja z OpenWeatherMap API
-  - Integracja z OpenAQ API
-  - Obliczanie modyfikatorów czasu przejazdu
-  - Agregacja danych środowiskowych
-
-- `services/results-service/`
-  - REST API do pobierania wyników
-  - Integracja z bazą danych PostgreSQL
-  - Monitorowanie statusu zadań
-  - Format JSON dla wyników optymalizacji
-
-### Infrastruktura
-- `nginx/` — reverse proxy i serwer statyczny
-  - Load balancing
-  - Routing żądań do mikroserwisów
-  - Serwowanie aplikacji frontendowej
-  - Konfiguracja CORS i limitów
-
-- `docker-compose.yml` — orkiestracja kontenerów
-  - Definicje wszystkich serwisów
-  - Konfiguracja sieci i wolumenów
-  - Zarządzanie sekretami i zmiennymi środowiskowymi
-  - Zależności między serwisami
-
-> Uwaga: Szczegółowa implementacja serwisów znajduje się w katalogach `services/*/app/` — tam znajdziesz pliki `main.py`, `optimizer.py`, `geocoder.py` i inne.
-
-## Wymagania
-
-- Docker (>= 20.x)
-- Docker Compose
-- Node.js (jeśli chcesz uruchamiać frontend lokalnie)
-- Python 3.9+ (jeśli chcesz uruchamiać usługi lokalnie bez kontenerów)
-
-## Szybki start (Docker Compose)
-
-Najprostszy sposób uruchomienia całego stosu to użycie Docker Compose. W katalogu głównym projektu uruchom:
+Dla **nowej pustej instalacji**:
 
 ```powershell
-docker-compose up --build -d
+python scripts/init-dev-env.py
+docker compose up --build -d
 ```
 
-Aby obserwować logi:
+Otwórz http://localhost:8080. Skrypt tworzy losowe lokalne hasła i sekret JWT,
+nigdy ich nie wypisuje ani nie nadpisuje istniejącego `.env`. Nie udostępniaj
+tego pliku. Baza, broker, Redis i backend nie mają publicznych portów;
+Nginx nasłuchuje tylko na localhost. Frontend jest budowany statycznie, nie
+uruchamia serwera deweloperskiego Vite.
+
+Przy **istniejącej bazie z prototypu**: najpierw wykonaj i zweryfikuj kopię
+PostgreSQL i wolumenów. Zachowaj bieżące dane logowania Postgresa/RabbitMQ lub
+zmień je kontrolowaną procedurą po stronie usług (zmiana zmiennej środowiskowej
+na istniejącym wolumenie nie resetuje hasła). Migracja dodaje kolumny i tabele
+bez kasowania starych danych. Historyczne konta, zlecenia i zadania bez
+identyfikatora firmy pozostają niedostępne. Nie przypisujemy ich automatycznie
+do jednej firmy; osobny proces migracji/zgody właściciela jest potrzebny.
+Nie uruchamiaj wersji na istniejącym produkcyjnym wolumenie bez planu migracji.
 
 ```powershell
-docker-compose logs -f
+docker compose logs -f
+docker compose down
 ```
 
-Zatrzymanie i usunięcie kontenerów:
+Nie używaj `down -v` przy danych, które chcesz zachować.
 
-```powershell
-docker-compose down
-```
+## Architektura
 
-Po uruchomieniu:
+- React/TypeScript/Vite (mapa Leaflet) i startowy responsywny panel ról.
+- FastAPI: API kont i zleceń, upload, wyniki; wspólny model SQLAlchemy
+  w `shared/optiroute_core/`, PostgreSQL i migracja addytywna.
+- RabbitMQ: zadania routingu, worker odrębny od API, Redis do cache sprawdzonego
+  geokodowania. Dostawca routingu TomTom (optymalizacja i geometria).
+- Nginx: routing same-origin, podstawowe limity zapytań i rozmiarów.
+- Usługa środowiskowa pozostaje wewnętrzna i zwraca niedostępne dane.
+  Poprzedni OpenAQ v2 został wycofany; nie wywołujemy go.
 
-- Frontend najprawdopodobniej będzie dostępny pod adresem http://localhost:80 (konfiguracja w `nginx/nginx.conf` i `docker-compose.yml`).
-- Usługi backendowe będą wystawione wewnątrz sieci Docker — sprawdź `docker-compose.yml` dla mapowania portów.
+## Bezpieczeństwo i ograniczenia
 
-## Uruchamianie frontend lokalnie (dev)
+Argon2id, token z 15-minutowym terminem, issuer/audience, unieważnienie po
+zmianie hasła; API ponownie weryfikuje tożsamość i firmę w bazie.
+Kontrole obiektowe zleceń, użytkowników i zadań routingu; UUID nie jest
+mechanizmem autoryzacji. Tokeny nie są zapisywane trwale w localStorage;
+docelowo sesje HttpOnly, CSRF, odzyskiwanie i weryfikacja e-mail oraz audyt.
+Ścieżki wejściowe CSV generowane przez serwer, limity rozmiaru/wierszy, CSV
+eksportowany per żądanie z ochroną przed formułami arkusza.
+Nie ma automatycznego wykorzystywania publicznego Nominatim do autocomplete
+ani kosztów z nieautoryzowanego dostępu. Zgodność i budżet dostawców należy
+zweryfikować przed konfiguracją. Luki w historycznych commitach nie znikają
+po zmianie kodu: **unieważnij wcześniej ujawnione sekrety/klucze usług**.
 
-Jeśli chcesz pracować nad frontendem lokalnie bez kontenerów:
+Zobacz [plan produkcyjny i kryteria akceptacji](docs/production-roadmap.md).
 
-```powershell
-cd frontend
-npm install
-npm run dev
-```
-
-Frontend wykorzystuje Vite; domyślnie uruchomi się na porcie skonfigurowanym w `vite.config.ts`.
-
-Jeśli frontend nie jest jeszcze zainicjalizowany (np. gdy tworzysz projekt od zera), możesz utworzyć projekt Vite i zainstalować zależności mapy/drag-and-drop:
-
-```powershell
-# tylko przy pierwszej inicjalizacji projektu frontend
-npm create vite@latest . -- --template react-ts
-npm install react-leaflet leaflet
-npm install -D @types/react-leaflet @types/leaflet
-npm install react-dropzone axios
-npm install -D tailwindcss postcss autoprefixer
-npx tailwindcss init -p
-npm install -D @tailwindcss/postcss
-```
-
-## Uruchamianie usług backendowych lokalnie (bez Dockera)
-
-Każdy serwis ma swój katalog z `requirements.txt`. Przykładowy sposób uruchomienia pojedynczego serwisu:
-
-```powershell
-cd services/optimization-service
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python app/main.py
-```
-
-Uwaga: w środowisku lokalnym może być konieczne ustawienie zmiennych środowiskowych (np. porty, dane konfiguracyjne). Sprawdź pliki `main.py` w katalogach `services/*/app/` aby dowiedzieć się, jakie zmienne są wymagane.
-
-## Konfiguracja i punkty końcowe (API)
-
-### Upload Service
-- `POST /api/v1/upload`
-  - Przyjmuje: `multipart/form-data` z plikiem CSV
-  - Zwraca: `{ "job_id": "uuid" }`
-  - Waliduje format pliku i tworzy nowe zadanie
-
-### Results Service
-- `GET /api/v1/results/{job_id}`
-  - Zwraca status i wyniki zadania
-  - Statusy: `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`
-  - Format wyników zawiera zgeokodowane punkty i zoptymalizowaną trasę
-
-### Data Aggregator Service
-- `GET /api/v1/environment`
-  - Parametry: `city` (nazwa miasta)
-  - Zwraca dane środowiskowe i modyfikatory:
-    - Warunki pogodowe
-    - Jakość powietrza
-    - Całkowity modyfikator czasu przejazdu
-
-### Format danych wejściowych (CSV)
-```csv
-adres
-"ul. Krakowska 1, Wrocław"
-"ul. Świdnicka 5, Wrocław"
-"pl. Grunwaldzki 10, Wrocław"
-```
-
-### Format wyników (JSON)
-```json
-{
-  "status": "COMPLETED",
-  "result": {
-    "geocoded_stops": [
-      {
-        "address": "ul. Krakowska 1, Wrocław",
-        "lat": 51.1079,
-        "lon": 17.0385
-      }
-    ],
-    "route": {
-      "total_distance": 12500,
-      "total_time": 1800,
-      "points": [...]
-    },
-    "environment": {
-      "weather_modifier": 1.2,
-      "air_quality_modifier": 1.1,
-      "total_modifier": 1.32
-    }
-  }
-}
-```
-
-## Struktura katalogów (skrót)
-
-```
-./
-├─ docker-compose.yml
-├─ frontend/
-├─ nginx/
-└─ services/
-   ├─ upload-service/
-   ├─ data-aggregator-service/
-   ├─ optimization-service/
-   └─ results-service/
-```
-
-## Testy
-
-Obecnie projekt nie zawiera zautomatyzowanej baterii testów. Dobrym pierwszym krokiem będzie dodanie prostych testów jednostkowych do każdego serwisu (pytest) oraz testów integracyjnych dla przepływu Docker Compose.
-
-## Wkład i rozwój
-
-Jeśli chcesz wnieść wkład:
-
-1. Utwórz issue z opisem proponowanej zmiany.
-2. Zrób fork i pracuj na gałęzi feature/<krótki-opis>.
-3. Wyślij pull request z opisem zmian i instrukcjami jak przetestować.
-
-Pamiętaj o dodaniu testów dla nowych funkcji i utrzymaniu spójności stylu kodu.
-
-## Licencja
-
-Brak jawnie określonej licencji w repozytorium. Jeśli chcesz udostępnić projekt publicznie, rozważ dodanie pliku `LICENSE` (np. MIT) i umieszczenie wpisu o licencji w tym README.
-
-## Pomoc i kontakt
-
-Jeśli masz pytania dotyczące projektu, umieść issue w repozytorium lub skontaktuj się z właścicielem repozytorium.
-
----
-
-Plik README zawiera podstawowe instrukcje szybkiego startu i wskazówki deweloperskie. Jeśli chcesz, mogę dopisać szczegółową dokumentację endpointów (OpenAPI), przykładowe payloady lub instrukcje CI/CD.
-
-## Postęp prac i następne kroki
-
-Aktualny status znajduje się także w pliku `TODO.md` w katalogu głównym repozytorium — tam będziemy dodawać kolejne etapy rozwoju, priorytety i krótkie opisy zadań.
-
-
+Projekt rozwija pierwotny prototyp zespołowy; wcześniejsze wdrożenia
+i wkład autorów pozostają w historii Git. Ten etap zmienia architekturę
+autoryzacji i panel, bez usuwania danych historycznych.
