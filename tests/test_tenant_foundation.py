@@ -219,3 +219,86 @@ def test_private_addresses_and_exports(system):
     assert all(r["id"]!=row["id"] for r in a.get("/admin/requests",headers=s["ha"]).json())
     views=a.get("/requests/mine",headers=s["hbc"]).json()
     assert next(r for r in views if r["id"]==row["id"])["courier_number"] is None
+
+def test_dispatch_filters_and_summary(system):
+    s=system;a=s["a"];ha=s["ha"]
+    late=create_order(a,ha,title="Dyspozytornia późna",location="Ul. Test 80%",priority=3,service_minutes=60,
+                      scheduled_start="2027-03-08T15:00:00+01:00",scheduled_end="2027-03-08T16:30:00+01:00")
+    early=create_order(a,ha,title="Dyspozytornia rano",location="Ul. Test 80X",service_minutes=20,
+                       scheduled_start="2027-03-08T08:30:00+01:00",scheduled_end="2027-03-08T09:30:00+01:00")
+    outside=create_order(a,ha,title="Dyspozytornia noc",scheduled_start="2027-03-07T22:00:00+01:00",
+                         scheduled_end="2027-03-08T00:00:00+01:00")
+    pending=create_order(a,ha,title="Dyspozytornia bez terminu")
+    foreign=create_order(a,s["hb"],title="Dyspozytornia obca",scheduled_start="2027-03-08T10:00:00+01:00",
+                         scheduled_end="2027-03-08T11:00:00+01:00")
+    assert a.patch(f"/admin/requests/{late['id']}/assign",headers=ha,json={"driver_id":s["driver"]["id"]}).status_code==200
+    params={"start":"2027-03-08T00:00:00+01:00","end":"2027-03-09T00:00:00+01:00","sort":"schedule","search":"Dyspozytornia"}
+    got=a.get("/admin/requests",headers=ha,params=params)
+    assert got.status_code==200,got.text
+    assert [r["id"] for r in got.json()]==[early["id"],late["id"]]
+    assert [r["id"] for r in a.get("/admin/requests",headers=ha,params={**params,"driver_id":s["driver"]["id"]}).json()]==[late["id"]]
+    assert [r["id"] for r in a.get("/admin/requests",headers=ha,params={**params,"unassigned":True}).json()]==[early["id"]]
+    assert [r["id"] for r in a.get("/admin/requests",headers=ha,params={"search":"80%","status":"active"}).json()]==[late["id"]]
+    assert [r["id"] for r in a.get("/admin/requests",headers=ha,params={"search":"Dyspozytornia","unscheduled":True}).json()]==[pending["id"]]
+    for key in ["start","end"]:
+        assert a.get("/admin/requests",headers=ha,params={key:params[key]}).status_code==422
+    assert a.get("/admin/requests",headers=ha,params={**params,"unscheduled":True}).status_code==422
+    assert a.get("/admin/requests",headers=ha,params={**params,"driver_id":s["bdriver"]["id"]}).status_code==404
+    assert a.get("/admin/requests",headers=ha,params={**params,"driver_id":s["driver"]["id"],"unassigned":True}).status_code==422
+    stats=a.get("/admin/dispatch",headers=ha,params=params).json()
+    assert stats["counts"]=={"assigned":1,"to do":1}
+    assert stats["unassigned"]=={"visits":1,"service_minutes":20}
+    assert next(u for u in stats["drivers"] if u["id"]==s["driver"]["id"])["service_minutes"]==60
+    assert all(u["id"]!=s["bdriver"]["id"] for u in stats["drivers"])
+    assert a.get("/admin/dispatch",headers=s["hd"]).status_code==403
+    assert a.get("/admin/dispatch",headers=s["hc"]).status_code==403
+    export=a.get("/requests/assigned/export",headers=s["hd"],params=params)
+    assert export.status_code==200 and "80%" in export.text and "80X" not in export.text
+    assert foreign["id"] not in [r["id"] for r in got.json()]
+
+def test_bulk_assign_atomic_release_and_idempotency(system):
+    s=system;a=s["a"];ha=s["ha"];hd=s["hd"]
+    orders=[create_order(a,s["hc"],title="Masowy "+str(n)) for n in range(2)]
+    ids=[r["id"] for r in orders]
+    foreign=create_order(a,s["hb"],title="Druga firma")
+    endpoint="/admin/requests/bulk-assign"
+    def assign(headers,request_ids,driver_id):
+        return a.post(endpoint,headers=headers,json={"request_ids":request_ids,"driver_id":driver_id})
+    assert assign(s["hc"],ids,s["driver"]["id"]).status_code==403
+    assert assign(ha,ids+[foreign["id"]],s["driver"]["id"]).status_code==404
+    assert assign(ha,ids,s["bdriver"]["id"]).status_code==404
+    assert assign(ha,[ids[0],ids[0]],s["driver"]["id"]).status_code==422
+    assert assign(ha,ids,s["driver"]["id"]).json()["updated"]==2
+    assert assign(ha,ids,s["driver"]["id"]).json()["updated"]==0
+    assert len(a.get(f"/requests/{ids[0]}/history",headers=ha).json())==2
+    assert a.patch(f"/requests/{ids[1]}/status",headers=hd,json={"status":"in_progress"}).status_code==200
+    assert assign(ha,ids,None).status_code==409
+    active={r["id"] for r in a.get("/requests/assigned",headers=hd).json()}
+    assert set(ids)<=active
+    assert assign(ha,[ids[0]],None).json()["updated"]==1
+    assert ids[0] not in {r["id"] for r in a.get("/requests/assigned",headers=hd).json()}
+    customer_history=a.get(f"/requests/{ids[0]}/history",headers=s["hc"]).json()
+    assert [e["action"] for e in customer_history]==["created","assigned","unassigned"]
+    assert all("details" not in e and "actor_id" not in e for e in customer_history)
+    assert a.get(f"/requests/{ids[0]}/history",headers=ha).json()[-1]["details"]["to_driver_id"] is None
+
+def test_reschedule_history_and_access(system):
+    s=system;a=s["a"];ha=s["ha"]
+    r=create_order(a,s["hc"],title="Przeplanowana wizyta")
+    path=f"/admin/requests/{r['id']}/schedule"
+    body={"scheduled_start":"2027-03-09T12:00:00+01:00","scheduled_end":"2027-03-09T14:00:00+01:00","priority":3,"service_minutes":90}
+    assert a.patch(path,headers=s["hb"],json=body).status_code==404
+    assert a.patch(path,headers=s["hc"],json=body).status_code==403
+    assert a.patch(path,headers=ha,json={**body,"scheduled_end":None}).status_code==422
+    res=a.patch(path,headers=ha,json=body)
+    assert res.status_code==200,res.text
+    assert datetime.fromisoformat(res.json()["scheduled_start"])==datetime(2027,3,9,11,tzinfo=timezone.utc)
+    assert a.patch(path,headers=ha,json=body).status_code==200
+    history=a.get(f"/requests/{r['id']}/history",headers=ha).json()
+    assert len(history)==2
+    assert history[-1]["action"]=="rescheduled" and history[-1]["details"]["after"]["service_minutes"]==90
+    client=a.get(f"/requests/{r['id']}/history",headers=s["hc"]).json()
+    assert client[-1]["action"]=="rescheduled" and "details" not in client[-1]
+    assert a.patch(f"/admin/requests/{r['id']}/assign",headers=ha,json={"driver_id":s["driver"]["id"]}).status_code==200
+    assert a.patch(f"/requests/{r['id']}/status",headers=s["hd"],json={"status":"in_progress"}).status_code==200
+    assert a.patch(path,headers=ha,json={**body,"priority":1}).status_code==409

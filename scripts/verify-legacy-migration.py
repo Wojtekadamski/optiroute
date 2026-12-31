@@ -24,6 +24,12 @@ try:
         assert conn.scalar(text("SELECT count(*) FROM jobs WHERE organization_id IS NULL"))==1
         assert conn.scalar(text("SELECT count(*) FROM organizations"))==0
         assert conn.scalar(text("SELECT token_version FROM users"))==0
+    # Recreate the prior version of the event table on this disposable CI schema.
+    with test.begin() as conn:
+        conn.execute(text("ALTER TABLE request_events DROP COLUMN action, DROP COLUMN details"))
+    migrate(test);migrate(test)
+    with test.begin() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM information_schema.columns WHERE table_schema=:schema AND table_name='request_events' AND column_name IN ('action','details')"),{"schema":name})==2
     print("LEGACY_MIGRATION_QUARANTINE_PASS")
 finally:
     test.dispose()

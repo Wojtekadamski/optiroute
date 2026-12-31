@@ -4,7 +4,7 @@ Platforma dla firm świadczących usługi terenowe: kurierów, serwisantów i
 dostawców. Docelowo obsługuje zgłoszenia klientów, dyspozycję, harmonogram
 i optymalizację tras oraz potwierdzanie realizacji.
 
-## Etap 1 — lokalna wersja testowa
+## Etapy 1–2 — lokalna wersja testowa
 
 **Nie jest jeszcze gotowa do publicznego wdrożenia z prawdziwymi danymi.**
 Ten etap zastępuje otwarte API prototypu izolacją firm i rolami oraz pozwala
@@ -21,6 +21,22 @@ przetestować pełny obieg zgłoszenia w odizolowanym środowisku:
    obliczenie kolejności. Router wymaga skonfigurowanego, zgodnego z warunkami
    licencji geokodera i nowego klucza TomTom. Bez nich zadanie kończy się
    uczciwym komunikatem, nie fikcyjną trasą.
+
+### Dyspozytornia i harmonogram
+
+Koordynator i właściciel mają zbiorczy panel liczników zleceń i obciążenia
+pracowników. Wybierz dzień lub zlecenia bez terminu; listę można wyszukiwać,
+filtrować po statusie i pracowniku oraz sortować według terminu i priorytetu.
+Liczniki i obciążenie pokazują cały wybrany zakres terminów firmy,
+nie tylko aktualne wyniki wyszukiwania. Czas obsługi nie obejmuje dojazdu.
+
+Na liście zaznacz nowe/przypisane wizyty i przypisz je wspólnie do pracownika
+lub cofnij przydział. Zmiany są atomowe; jeśli jedna wizyta jest już rozpoczęta,
+żadna nie zostanie zmieniona. Termin, priorytet i czas obsługi można zmienić
+przed rozpoczęciem zadania; historia zapisuje zmianę, a dane techniczne audytu
+są dostępne tylko zarządzającym. Klient i kurier mogą filtrować własne wizyty,
+kurier domyślnie widzi je w kolejności terminów. Eksport trasy kuriera dotyczy
+aktywnej pracy z wybranego zakresu terminu (max 100 adresów).
 
 Pracujemy na pojedynczym koncie w jednej firmie. W kolejnej wersji zaproszenia
 i członkostwa wielu firm, weryfikacja e-mail, sesje odnawialne, kosztorys,

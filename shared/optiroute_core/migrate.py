@@ -19,6 +19,10 @@ ADDITIONS = {
         "service_minutes": "INTEGER NOT NULL DEFAULT 30",
         "priority": "INTEGER NOT NULL DEFAULT 2",
     },
+    "request_events": {
+        "action": "VARCHAR(32) NOT NULL DEFAULT 'status'",
+        "details": "JSON",
+    },
     "jobs": {
         "organization_id": "UUID REFERENCES organizations(id)",
         "owner_user_id": "INTEGER REFERENCES users(id)",
