@@ -1,17 +1,8 @@
-# Użyj oficjalnego, lekkiego obrazu Python
-FROM python:3.11-slim
-
-# Ustaw katalog roboczy wewnątrz kontenera
+FROM python:3.12-slim
 WORKDIR /app
-
-# Skopiuj plik z zależnościami
-COPY ./requirements.txt /app/requirements.txt
-
-# Zainstaluj zależności
-RUN pip install --no-cache-dir --upgrade -r /app/requirements.txt
-
-# Skopiuj resztę kodu aplikacji do kontenera
-COPY ./app /app/app
-
-# Uruchom skrypt workera jako domyślną komendę
-CMD ["python", "app/main.py"]
+COPY shared/requirements.txt /app/shared-requirements.txt
+COPY services/optimization-service/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY shared/optiroute_core /app/optiroute_core
+COPY services/optimization-service/app /app/app
+CMD ["python", "-m", "app.main"]

@@ -12,7 +12,7 @@ interface JobResult {
 
 function App() {
   const [jobId, setJobId] = useState<string | null>(() => {
-    const stored = localStorage.getItem('optiroute_job_id');
+    const stored = sessionStorage.getItem('optiroute_job_id');
     return stored || null;
   });
   const [jobResult, setJobResult] = useState<JobResult | null>(null);
@@ -25,7 +25,7 @@ function App() {
     setError(null);
     const intervalId = setInterval(async () => {
       try {
-        const response = await axios.get<JobResult>(`/api/v1/results/${jobId}`);
+        const response = await axios.get<JobResult>(`/api/v1/results/${jobId}`,{headers:{Authorization:`Bearer ${sessionStorage.getItem("optiroute_token")||""}`}});
         const { status } = response.data;
         if (status === 'COMPLETED' || status === 'FAILED') {
           clearInterval(intervalId);
@@ -34,10 +34,10 @@ function App() {
             setError(response.data.result?.error || 'Nieznany błąd przetwarzania.');
           }
         }
-      } catch (err) {
+      } catch {
         clearInterval(intervalId);
         setError('Nie można połączyć się z serwerem wyników.');
-        console.error(err);
+        // Do not log request headers or route details.
       }
     }, 2000);
     return () => clearInterval(intervalId);
@@ -47,7 +47,7 @@ function App() {
     setJobId(null);
     setJobResult(null);
     setError(null);
-    localStorage.removeItem('optiroute_job_id');
+    sessionStorage.removeItem('optiroute_job_id');
   };
 
   // ----- Logika Wyświetlania (z nowymi klasami CSS) -----

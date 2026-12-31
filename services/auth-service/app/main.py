@@ -1,586 +1,313 @@
-import os
-import time
-import uuid
+"""OptiRoute company-scoped accounts and work orders (phase 1)."""
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from uuid import UUID
 import csv
-from datetime import datetime, timedelta
-from typing import Optional
+import os
+import io
+from fastapi import FastAPI, HTTPException, Depends, Query, Response
+from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from sqlalchemy import select, or_
+from sqlalchemy.exc import IntegrityError
+from optiroute_core.config import signing_key
+from optiroute_core.models import Organization, User, Request, RequestEvent, Job, open_engine, session_factory
+from optiroute_core.security import (password_hash, password_valid, create_token, current_user_dependency,
+                                     require_owner, require_manager, MANAGERS)
 
-import httpx
-from fastapi import FastAPI, HTTPException, Depends, status
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from fastapi.responses import FileResponse
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-from pydantic import BaseModel
-from sqlalchemy import JSON, Column, DateTime, Integer, String, create_engine, func
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import Session, sessionmaker
+Text = Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=160)]
+Password = Annotated[str, Field(min_length=12,max_length=128)]
+class AccountCreate(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name:Text
+    surname:Text
+    email:EmailStr
+    password:Password
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://optiroute:optiroute123@postgres:5432/optiroute",
-)
-SECRET_KEY = "tajny_klucz_123"
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 3
+class CompanySignup(AccountCreate):
+    organization_name:Text
 
-engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+class TeamCreate(AccountCreate):
+    role:Literal["coordinator","driver","user"]="user"
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
-
-
-def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
-
-
-def create_access_token(data: dict) -> str:
-    to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-
-
-class UserDB(Base):
-    __tablename__ = "users"
-    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    name = Column(String, index=False)
-    surname = Column(String, index=False)
-    email = Column(String, unique=True, index=True)
-    password = Column(String)
-    role = Column(String, default="user")
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-
-class JobDB(Base):
-    __tablename__ = "jobs"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    status = Column(String, default="PENDING", index=True)
-    input_file_path = Column(String, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    result = Column(JSON, nullable=True)
-
-
-class RequestDB(Base):
-    __tablename__ = "requests"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    title = Column(String, nullable=False)
-    description = Column(String, nullable=True)
-    location = Column(String, nullable=True)
-    status = Column(String, default="to do", server_default="to do", index=True)
-    courier_number = Column(String, nullable=True)
-    user_id = Column(Integer, nullable=False, index=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-
-class UserCreateRequest(BaseModel):
-    name: str
-    surname: str
-    email: str
-    password: str
-
-
-class AdminUserCreateRequest(BaseModel):
-    name: str
-    surname: str
-    email: str
-    password: str
-    role: str = "user"
-
-
-class Token(BaseModel):
-    name: str
-    surname: str
-    role: str
-    access_token: str
-    token_type: str
-
-
-class JobCreate(BaseModel):
-    input_file_path: Optional[str] = None
-    status: str = "PENDING"
-
-
-class JobResponse(BaseModel):
-    id: uuid.UUID
-    status: str
-    input_file_path: Optional[str]
-    created_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class PasswordChangeRequest(BaseModel):
-    old_password: str
-    new_password: str
-
+class PasswordChange(BaseModel):
+    old_password:Annotated[str,Field(min_length=1,max_length=128)]
+    new_password:Password
 
 class RequestCreate(BaseModel):
-    title: str
-    description: Optional[str] = None
-    location: Optional[str] = None
+    model_config=ConfigDict(extra="forbid")
+    title:Text
+    description:Annotated[str,Field(max_length=4000)]|None=None
+    location:Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=500)]
+    customer_id:int|None=None
+    scheduled_start:datetime|None=None
+    scheduled_end:datetime|None=None
+    service_minutes:Annotated[int,Field(ge=1,le=480)]=30
+    priority:Annotated[int,Field(ge=1,le=3)]=2
+    @model_validator(mode="after")
+    def window(self):
+        if (self.scheduled_start is None)!=(self.scheduled_end is None):
+            raise ValueError("Podaj początek i koniec okna")
+        if self.scheduled_start and self.scheduled_end:
+            if self.scheduled_start.utcoffset() is None or self.scheduled_end.utcoffset() is None:
+                raise ValueError("Wymagana strefa czasowa")
+            if self.scheduled_end <= self.scheduled_start:
+                raise ValueError("Nieprawidłowe okno czasowe")
+        return self
+
+class Assign(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    driver_id:int|None=None
+    courier_number:EmailStr|None=None # compatibility with old panel
+    @model_validator(mode="after")
+    def one(self):
+        if (self.driver_id is None)==(self.courier_number is None):
+            raise ValueError("Wybierz jednego pracownika")
+        return self
+
+class StatusChange(BaseModel):
+    status:Literal["in_progress","completed","cancelled"]
+
+def email_normal(value):
+    return str(value).strip().lower()
+
+def user_view(user):
+    return {"id":user.id,"name":user.name,"surname":user.surname,"email":user.email,
+            "role":user.role,"organization_id":user.organization_id,"created_at":user.created_at}
+
+def request_view(row, actor=None):
+    result={key:getattr(row,key) for key in ("id","title","description","location","status","courier_number",
+        "user_id","customer_id","assigned_driver_id","scheduled_start","scheduled_end","service_minutes",
+        "priority","created_at","organization_id")}
+    if actor is not None and actor.role=="user":result["courier_number"]=None
+    return result
+
+def changed(db,row,actor,status):
+    db.add(RequestEvent(request_id=row.id,organization_id=actor.organization_id,
+                        actor_id=actor.id,previous_status=row.status,status=status))
+    row.status=status
+
+def build_app(engine=None):
+    engine=engine or open_engine()
+    signing_key()  # fail closed before accepting traffic
+    sessions=session_factory(engine)
+    app=FastAPI(title="OptiRoute Company API",version="2.0.0")
+    def get_db():
+        with sessions() as db:
+            yield db
+    current= current_user_dependency(get_db)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # Validation errors can include the submitted password; do not echo it.
+        return JSONResponse(status_code=422,content={"detail":"Nieprawidłowe dane wejściowe"})
 
 
-class RequestAssign(BaseModel):
-    courier_number: str
+    def scoped_user(db,actor,uid,role=None):
+        q=select(User).where(User.id==uid,User.organization_id==actor.organization_id)
+        if role:q=q.where(User.role==role)
+        found=db.scalar(q)
+        if not found: raise HTTPException(404,"Nie znaleziono użytkownika")
+        return found
 
+    def scoped_request(db,actor,rid, lock=False):
+        q=select(Request).where(Request.id==rid,Request.organization_id==actor.organization_id)
+        if lock:q=q.with_for_update()
+        row=db.scalar(q)
+        if not row:raise HTTPException(404,"Nie znaleziono zlecenia")
+        return row
 
-class RequestResponse(BaseModel):
-    id: uuid.UUID
-    title: str
-    description: Optional[str]
-    location: Optional[str]
-    status: str
-    courier_number: Optional[str]
-    user_id: int
-    created_at: datetime
+    def can_view(row,actor):
+        return actor.role in MANAGERS or (actor.role=="driver" and row.assigned_driver_id==actor.id) or (
+            actor.role=="user" and row.customer_id==actor.id)
 
-    class Config:
-        from_attributes = True
+    def page(db,q,limit,offset):
+        return db.scalars(q.order_by(Request.created_at.desc(),Request.id).limit(limit).offset(offset)).all()
 
+    @app.get("/health")
+    def health(): return {"status":"ok"}
 
-app = FastAPI(title="OptiRoute Auth Service")
+    @app.post("/register",status_code=201)
+    def register(data:CompanySignup,db=Depends(get_db)):
+        # Online pilot disables anonymous company creation; controlled bootstrap
+        # adds owners on the host. Local tests enable signup explicitly.
+        if os.environ.get("ALLOW_PUBLIC_SIGNUP","true").lower()!="true":
+            raise HTTPException(403,"Rejestracja firm jest wyłączona w trybie pilotażowym")
+        # Public signup creates a new isolated organization, never joins another.
+        org=Organization(name=data.organization_name)
+        db.add(org)
+        db.flush()
+        user=User(name=data.name,surname=data.surname,email=email_normal(data.email),password=password_hash(data.password),
+                  role="owner",organization_id=org.id)
+        db.add(user)
+        try:db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409,"Nie można utworzyć konta")
+        return user_view(user)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    @app.post("/token")
+    def login(form:OAuth2PasswordRequestForm=Depends(),db=Depends(get_db)):
+        user=db.scalar(select(User).where(User.email==email_normal(form.username)))
+        if not user or len(form.password)>128 or not password_valid(form.password,user.password):
+            raise HTTPException(401,"Błędny email lub hasło")
+        token=create_token(user)
+        if user.password.startswith(("$2a$","$2b$","$2y$")):
+            user.password=password_hash(form.password);db.commit()
+        return {**user_view(user),"access_token":token,"token_type":"bearer"}
 
+    @app.get("/me")
+    def me(actor=Depends(current),db=Depends(get_db)):
+        org=db.get(Organization,actor.organization_id)
+        return {**user_view(actor),"organization_name":org.name if org else None}
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+    @app.post("/me/password")
+    def change_password(data:PasswordChange,actor=Depends(current),db=Depends(get_db)):
+        if not password_valid(data.old_password,actor.password):
+            raise HTTPException(400,"Stare hasło jest niepoprawne")
+        actor.password=password_hash(data.new_password)
+        actor.token_version+=1
+        db.commit()
+        return {"message":"Hasło zmienione; zaloguj się ponownie"}
 
+    @app.get("/admin/users")
+    def team(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        require_manager(actor)
+        rows=db.scalars(select(User).where(User.organization_id==actor.organization_id)
+                        .order_by(User.id).limit(limit).offset(offset)).all()
+        return [user_view(u) for u in rows]
 
-def write_locations_csv(rows, filename: str):
-    export_dir = "/app/exports"
-    os.makedirs(export_dir, exist_ok=True)
-    file_path = os.path.join(export_dir, filename)
+    @app.post("/admin/users",status_code=201)
+    def create_team_member(data:TeamCreate,actor=Depends(current),db=Depends(get_db)):
+        require_owner(actor)
+        user=User(name=data.name,surname=data.surname,email=email_normal(data.email),
+                  password=password_hash(data.password),role=data.role,organization_id=actor.organization_id)
+        db.add(user)
+        try: db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409,"Nie można utworzyć konta")
+        return {"message":"Użytkownik utworzony","user":user_view(user)}
 
-    # utf-8-sig to zachować polskie znaki przy otwieraniu w Excelu
-    with open(file_path, "w", newline="", encoding="utf-8-sig") as csvfile:
-        writer = csv.writer(csvfile)
-        for r in rows:
-            writer.writerow([r.location or ""])
+    @app.get("/admin/jobs")
+    def list_jobs(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        require_manager(actor)
+        rows=db.scalars(select(Job).where(Job.organization_id==actor.organization_id)
+                        .order_by(Job.created_at.desc()).limit(limit).offset(offset)).all()
+        return [{"id":x.id,"status":x.status,"created_at":x.created_at} for x in rows]
 
-    return file_path
+    @app.post("/requests",status_code=201)
+    def create_request(data:RequestCreate,actor=Depends(current),db=Depends(get_db)):
+        if actor.role=="driver":raise HTTPException(403,"Pracownik nie tworzy zleceń")
+        if actor.role=="user":
+            if data.customer_id not in (None,actor.id):
+                raise HTTPException(403,"Klient może tworzyć tylko własne zlecenia")
+            customer_id=actor.id
+        else:
+            customer_id=data.customer_id
+            if customer_id is not None:scoped_user(db,actor,customer_id,"user")
+        row=Request(title=data.title,description=data.description,location=data.location,
+                    user_id=actor.id,customer_id=customer_id,organization_id=actor.organization_id,
+                    scheduled_start=data.scheduled_start,scheduled_end=data.scheduled_end,
+                    service_minutes=data.service_minutes,priority=data.priority,status="to do")
+        db.add(row);db.flush()
+        db.add(RequestEvent(request_id=row.id,organization_id=actor.organization_id,
+                            actor_id=actor.id,status="to do"))
+        db.commit()
+        return request_view(row,actor)
 
+    @app.get("/requests/mine")
+    def mine(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        q=select(Request).where(Request.organization_id==actor.organization_id)
+        if actor.role in MANAGERS:q=q.where(Request.user_id==actor.id)
+        elif actor.role=="user":q=q.where(Request.customer_id==actor.id)
+        else:raise HTTPException(403,"Brak uprawnień")
+        return [request_view(r,actor) for r in page(db,q,limit,offset)]
 
-def write_requests_csv(db: Session):
-    rows = db.query(RequestDB).order_by(RequestDB.created_at.desc()).all()
-    return write_locations_csv(rows, "requests.csv")
+    @app.get("/requests/assigned")
+    def assigned(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        if actor.role!="driver":raise HTTPException(403,"Brak uprawnień")
+        q=select(Request).where(Request.organization_id==actor.organization_id,Request.assigned_driver_id==actor.id)
+        return [request_view(r,actor) for r in page(db,q,limit,offset)]
 
+    @app.get("/admin/requests")
+    def all_requests(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+        require_manager(actor)
+        q=select(Request).where(Request.organization_id==actor.organization_id)
+        return [request_view(r,actor) for r in page(db,q,limit,offset)]
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> UserDB:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Nieprawidłowe dane uwierzytelniające",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        email: str = payload.get("sub")
-        if email is None:
-            raise credentials_exception
-    except JWTError:
-        raise credentials_exception
+    @app.patch("/admin/requests/{request_id}/assign")
+    def assign(request_id:UUID,data:Assign,actor=Depends(current),db=Depends(get_db)):
+        require_manager(actor)
+        row=scoped_request(db,actor,request_id,lock=True)
+        if row.status not in {"to do","assigned"}:raise HTTPException(409,"Zlecenie nie może być przypisane")
+        if data.driver_id is not None:driver=scoped_user(db,actor,data.driver_id,"driver")
+        else:
+            driver=db.scalar(select(User).where(User.email==email_normal(data.courier_number),
+                                User.organization_id==actor.organization_id,User.role=="driver"))
+            if not driver:raise HTTPException(404,"Nie znaleziono pracownika")
+        row.assigned_driver_id=driver.id;row.courier_number=driver.email
+        changed(db,row,actor,"assigned");db.commit()
+        return request_view(row,actor)
 
-    user = db.query(UserDB).filter(UserDB.email == email).first()
-    if user is None:
-        raise credentials_exception
-    return user
-
-
-@app.on_event("startup")
-def startup():
-    time.sleep(5)
-    Base.metadata.create_all(bind=engine)
-
-
-@app.get("/")
-def read_root():
-    return {"message": "Auth Service API is running."}
-
-
-@app.get("/me")
-def read_me(current_user: UserDB = Depends(get_current_user)):
-    return {
-        "id": current_user.id,
-        "name": current_user.name,
-        "surname": current_user.surname,
-        "email": current_user.email,
-        "role": current_user.role,
-        "created_at": current_user.created_at,
-    }
-
-
-@app.post("/me/password")
-def change_password(
-    payload: PasswordChangeRequest,
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    if not verify_password(payload.old_password, current_user.password):
-        raise HTTPException(status_code=400, detail="Stare hasło jest niepoprawne")
-
-    current_user.password = get_password_hash(payload.new_password)
-    db.add(current_user)
-    db.commit()
-    db.refresh(current_user)
-    return {"message": "Hasło zostało zmienione"}
-
-
-@app.post("/register", status_code=201)
-def register_user(user_data: UserCreateRequest, db: Session = Depends(get_db)):
-    existing_user = db.query(UserDB).filter(UserDB.email == user_data.email).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email jest już zajęty")
-
-    hashed_pw = get_password_hash(user_data.password)
-    new_user = UserDB(
-        name=user_data.name,
-        surname=user_data.surname,
-        email=user_data.email,
-        password=hashed_pw,
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return {"message": "Użytkownik utworzony pomyślnie", "email": new_user.email}
-
-
-@app.get("/admin/users")
-def list_users(db: Session = Depends(get_db), current_user: UserDB = Depends(get_current_user)):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Dostęp tylko dla administratorów")
-    
-    users = db.query(UserDB).all()
-    return [
-        {
-            "id": user.id,
-            "name": user.name,
-            "surname": user.surname,
-            "email": user.email,
-            "role": user.role,
-            "created_at": user.created_at,
-        }
-        for user in users
-    ]
-
-
-@app.post("/admin/users", status_code=201)
-def create_user_by_admin(
-    user_data: AdminUserCreateRequest,
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user)
-):
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Dostęp tylko dla administratorów")
-    
-    # Sprawdź czy email jest wolny
-    existing_user = db.query(UserDB).filter(UserDB.email == user_data.email).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email jest już zajęty")
-    
-    # Walidacja roli
-    valid_roles = ["admin", "driver", "user"]
-    if user_data.role not in valid_roles:
-        raise HTTPException(status_code=400, detail=f"Nieprawidłowa rola. Dozwolone: {', '.join(valid_roles)}")
-    
-    # Tworzenie użytkownika
-    hashed_pw = get_password_hash(user_data.password)
-    new_user = UserDB(
-        name=user_data.name,
-        surname=user_data.surname,
-        email=user_data.email,
-        password=hashed_pw,
-        role=user_data.role
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    
-    return {
-        "message": "Użytkownik utworzony pomyślnie",
-        "user": {
-            "id": new_user.id,
-            "email": new_user.email,
-            "role": new_user.role
-        }
-    }
-
-
-@app.get("/admin/jobs")
-def list_jobs(db: Session = Depends(get_db)):
-    jobs = db.query(JobDB).order_by(JobDB.created_at.desc()).all()
-    return [
-        {
-            "id": job.id,
-            "status": job.status,
-            "input_file_path": job.input_file_path,
-            "created_at": job.created_at,
-        }
-        for job in jobs
-    ]
-
-
-@app.post("/admin/jobs", status_code=201)
-def create_job(job_data: JobCreate, db: Session = Depends(get_db)):
-    new_job = JobDB(
-        status=job_data.status or "PENDING",
-        input_file_path=job_data.input_file_path,
-    )
-    db.add(new_job)
-    db.commit()
-    db.refresh(new_job)
-    return {
-        "id": new_job.id,
-        "status": new_job.status,
-        "input_file_path": new_job.input_file_path,
-        "created_at": new_job.created_at,
-    }
-
-
-@app.post("/requests", response_model=RequestResponse, status_code=201)
-def create_request(
-    req: RequestCreate,
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    new_req = RequestDB(
-        title=req.title,
-        description=req.description,
-        location=req.location,
-        status="to do",
-        courier_number=None,
-        user_id=current_user.id,
-    )
-    db.add(new_req)
-    db.commit()
-    db.refresh(new_req)
-    write_requests_csv(db)
-    return new_req
-
-
-@app.get("/requests/mine", response_model=list[RequestResponse])
-def list_my_requests(
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    return (
-        db.query(RequestDB)
-        .filter(RequestDB.user_id == current_user.id)
-        .order_by(RequestDB.created_at.desc())
-        .all()
-    )
-
-
-@app.get("/requests/assigned", response_model=list[RequestResponse])
-def list_assigned_requests(
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    # Przyjmujemy, że numer kuriera to email kierowcy
-    courier_identifier = current_user.email
-    return (
-        db.query(RequestDB)
-        .filter(RequestDB.courier_number == courier_identifier)
-        .order_by(RequestDB.created_at.desc())
-        .all()
-    )
-
-
-@app.get("/admin/requests", response_model=list[RequestResponse])
-def list_requests(db: Session = Depends(get_db)):
-    return db.query(RequestDB).order_by(RequestDB.created_at.desc()).all()
-
-
-@app.get("/admin/requests/export")
-def export_requests_csv(db: Session = Depends(get_db)):
-    rows = db.query(RequestDB).order_by(RequestDB.created_at.desc()).all()
-    file_path = write_locations_csv(rows, "requests.csv")
-    return FileResponse(file_path, media_type="text/csv", filename="requests.csv")
-
-
-@app.delete("/admin/requests/{request_id}", status_code=204)
-def delete_request(
-    request_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    """Usuń zlecenie (tylko admin)"""
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Not authorized")
-    
-    request = db.query(RequestDB).filter(RequestDB.id == request_id).first()
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
-    
-    db.delete(request)
-    db.commit()
-    return None
-
-
-@app.patch("/admin/requests/{request_id}/assign", response_model=RequestResponse)
-def assign_request(
-    request_id: uuid.UUID,
-    assign_data: RequestAssign,
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    """Przypisz zlecenie do kierowcy (tylko admin)"""
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Not authorized")
-    
-    request = db.query(RequestDB).filter(RequestDB.id == request_id).first()
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
-    
-    # Sprawdź czy kierowca istnieje
-    driver = db.query(UserDB).filter(
-        UserDB.email == assign_data.courier_number,
-        UserDB.role == "driver"
-    ).first()
-    if not driver:
-        raise HTTPException(status_code=404, detail="Driver not found")
-    
-    request.courier_number = assign_data.courier_number
-    request.status = "assigned"
-    db.commit()
-    db.refresh(request)
-    return request
-
-
-@app.get("/requests/assigned/export")
-def export_assigned_requests_csv(
-    db: Session = Depends(get_db),
-    current_user: UserDB = Depends(get_current_user),
-):
-    courier_identifier = current_user.email
-    rows = (
-        db.query(RequestDB)
-        .filter(RequestDB.courier_number == courier_identifier)
-        .order_by(RequestDB.created_at.desc())
-        .all()
-    )
-    file_path = write_locations_csv(rows, f"requests_{current_user.id}_assigned.csv")
-    return FileResponse(file_path, media_type="text/csv", filename="requests_assigned.csv")
-
-
-@app.post("/token", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = db.query(UserDB).filter(UserDB.email == form_data.username).first()
-    if not user or not verify_password(form_data.password, user.password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Błędny email lub hasło",
-            headers={"WWW-Authenticate": "Bearer"},
+    @app.patch("/requests/{request_id}/status")
+    def update_status(request_id:UUID,data:StatusChange,actor=Depends(current),db=Depends(get_db)):
+        row=scoped_request(db,actor,request_id,lock=True)
+        if not can_view(row,actor):raise HTTPException(404,"Nie znaleziono zlecenia")
+        allowed=(
+            {"assigned":{"in_progress"},"in_progress":{"completed"}}.get(row.status,set()) if actor.role=="driver" else
+            ({"cancelled"} if row.status in {"to do","assigned"} else set()) if actor.role in MANAGERS else
+            ({"cancelled"} if row.status=="to do" else set())
         )
+        if data.status not in allowed:raise HTTPException(409,"Niedozwolona zmiana statusu")
+        changed(db,row,actor,data.status);db.commit();return request_view(row,actor)
 
-    token_data = {
-        "sub": user.email,
-        "name": user.name,
-        "surname": user.surname,
-        "role": user.role,
-    }
-    access_token = create_access_token(data=token_data)
+    @app.get("/requests/{request_id}/history")
+    def history(request_id:UUID,actor=Depends(current),db=Depends(get_db)):
+        row=scoped_request(db,actor,request_id)
+        if not can_view(row,actor):raise HTTPException(404,"Nie znaleziono zlecenia")
+        events=db.scalars(select(RequestEvent).where(RequestEvent.request_id==row.id,
+                         RequestEvent.organization_id==actor.organization_id).order_by(RequestEvent.created_at,RequestEvent.id)).all()
+        return [{"status":e.status,"previous_status":e.previous_status,"created_at":e.created_at} for e in events]
 
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "email": user.email,
-        "name": user.name,
-        "surname": user.surname,
-        "role": user.role,
-    }
+    @app.delete("/admin/requests/{request_id}",status_code=204)
+    def cancel(request_id:UUID,actor=Depends(current),db=Depends(get_db)):
+        require_manager(actor)
+        row=scoped_request(db,actor,request_id,lock=True)
+        if row.status not in {"to do","assigned"}:raise HTTPException(409,"Zlecenia nie można anulować")
+        changed(db,row,actor,"cancelled");db.commit()
+        return Response(status_code=204)
 
+    def export_rows(db,q):
+        # Ephemeral per-response CSV; do not write private addresses to shared exports.
+        rows=db.scalars(q.order_by(Request.created_at).limit(500)).all()
+        out=io.StringIO();writer=csv.writer(out)
+        for row in rows:
+            address=row.location
+            if address.lstrip().startswith(("=","+","-","@","\t","\r")):address="'"+address
+            writer.writerow([address])
+        return Response(out.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=requests.csv"})
 
-@app.get("/geocode/search")
-async def geocode_search(q: str, limit: int = 20):
-    """
-    Proxy endpoint dla Nominatim API (OpenStreetMap)
-    Format: <miasto>, <ulica> <numer>
-    """
-    if not q or len(q) < 3:
+    @app.get("/admin/requests/export")
+    def export_all(actor=Depends(current),db=Depends(get_db)):
+        require_manager(actor)
+        return export_rows(db,select(Request).where(Request.organization_id==actor.organization_id,
+                           Request.status.in_(["to do","assigned"])))
+
+    @app.get("/requests/assigned/export")
+    def export_assigned(actor=Depends(current),db=Depends(get_db)):
+        if actor.role!="driver":raise HTTPException(403,"Brak uprawnień")
+        return export_rows(db,select(Request).where(Request.organization_id==actor.organization_id,
+                           Request.assigned_driver_id==actor.id,Request.status.in_(["assigned","in_progress"])))
+
+    @app.get("/geocode/search")
+    def geocode_search(q:str=Query(min_length=3,max_length=200),actor=Depends(current)):
+        # Public OSM Nominatim explicitly forbids autocomplete. Manual address
+        # entry remains available while a compliant provider is configured.
         return []
-    
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                "https://nominatim.openstreetmap.org/search",
-                params={
-                    "q": q,
-                    "format": "json",
-                    "limit": limit,
-                    "addressdetails": 1,
-                    "countrycodes": "pl"
-                },
-                headers={
-                    "User-Agent": "OptiRoute-App/1.0"
-                },
-                timeout=10.0
-            )
-            response.raise_for_status()
-            results = response.json()
-            
-            # Formatuj wyniki do struktury: <miasto>, <ulica> <numer>
-            formatted_results = []
-            seen = set()  # Unikanie duplikatów
-            
-            for result in results:
-                address = result.get("address", {})
-                
-                # Pobierz komponenty adresu
-                city = (
-                    address.get("city") or 
-                    address.get("town") or 
-                    address.get("village") or 
-                    address.get("municipality") or
-                    address.get("county")
-                )
-                
-                street = address.get("road")
-                house_number = address.get("house_number", "")
-                
-                # Jeśli mamy przynajmniej miasto lub ulicę
-                if city or street:
-                    parts = []
-                    if city:
-                        parts.append(city)
-                    if street:
-                        street_part = street
-                        if house_number:
-                            street_part += f" {house_number}"
-                        parts.append(street_part)
-                    
-                    formatted_address = ", ".join(parts)
-                    
-                    # Unikaj duplikatów
-                    if formatted_address not in seen:
-                        seen.add(formatted_address)
-                        formatted_results.append({
-                            "display_name": formatted_address,
-                            "lat": result.get("lat"),
-                            "lon": result.get("lon"),
-                            "address": address
-                        })
-            
-            return formatted_results
-            
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Geocoding error: {str(e)}")
+
+    return app
+
+app=build_app()

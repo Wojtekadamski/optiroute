@@ -161,8 +161,8 @@
                 if (response.ok) {
                     const data = await response.json();
                     
-                    localStorage.setItem('optiroute_token', data.access_token);
-                    localStorage.setItem('optiroute_role', data.role || 'user');
+                    sessionStorage.setItem('optiroute_token', data.access_token);
+                    sessionStorage.setItem('optiroute_role', data.role || 'user');
                     
                     msgSuccess.textContent = "Zalogowano!";
                     msgSuccess.style.display = 'block';

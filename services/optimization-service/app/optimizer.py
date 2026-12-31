@@ -79,10 +79,10 @@ def get_route_geometry(job_id: str, api_key: str, sorted_stops: List[Dict[str, A
 
     except httpx.HTTPStatusError as e:
         print(f"[{job_id}] BŁĄD KRYTYCZNY (Zapytanie 2 - Geometria): {e.response.status_code}", flush=True)
-        print(f"[{job_id}] Odpowiedź błędu: {e.response.text}", flush=True)
+        print(f"[{job_id}] Dostawca zwrócił błąd HTTP.", flush=True)
         return None, None
     except Exception as e:
-        print(f"[{job_id}] BŁĄD KRYTYCZNY (Zapytanie 2 - Geometria): {e}", flush=True)
+        print(f"[{job_id}] Błąd pobierania geometrii.", flush=True)
         return None, None
 
 
@@ -127,15 +127,15 @@ def optimize_route_with_tomtom(job_id: str, stops: List[Dict[str, Any]]) -> Opti
 
     except httpx.HTTPStatusError as e:
         print(f"[{job_id}] BŁĄD KRYTYCZNY (Zapytanie 1 - Optymalizacja): {e.response.status_code}", flush=True)
-        print(f"[{job_id}] Odpowiedź błędu: {e.response.text}", flush=True)
-        raise ValueError(f"Błąd TomTom API (Optymalizacja): {e.response.text}")
+        print(f"[{job_id}] Dostawca zwrócił błąd HTTP.", flush=True)
+        raise ValueError("Błąd dostawcy routingu") from None
     except Exception as e:
-        print(f"[{job_id}] BŁĄD KRYTYCZNY (Zapytanie 1 - Optymalizacja): {e}", flush=True)
-        raise ValueError(f"Nieoczekiwany błąd podczas optymalizacji: {e}")
+        print(f"[{job_id}] Błąd optymalizacji.", flush=True)
+        raise ValueError("Błąd dostawcy routingu") from None
 
     # --- Przetwarzanie odpowiedzi z Zapytania 1 ---
     optimized_order = opti_data.get("optimizedOrder")
-    if optimized_order is None:
+    if not isinstance(optimized_order, list) or any(type(i) is not int for i in optimized_order) or sorted(optimized_order) != list(range(len(stops))):
         raise ValueError("Odpowiedź z Waypoint Optimization API nie zawiera klucza 'optimizedOrder'.")
 
     sorted_stops = [stops[i] for i in optimized_order]

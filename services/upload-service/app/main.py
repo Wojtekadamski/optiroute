@@ -1,110 +1,89 @@
+"""Authenticated bounded CSV upload; queue jobs only for a verified tenant."""
+import csv
+import io
 import os
+from pathlib import Path
+import tempfile
 import uuid
 import pika
-import shutil
 from fastapi import FastAPI, UploadFile, File, Depends, HTTPException
-from sqlalchemy import create_engine, Column, String, DateTime, JSON
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.sql import func
-from contextlib import contextmanager
+from optiroute_core.config import broker_url, signing_key
+from optiroute_core.models import Job, open_engine, session_factory
+from optiroute_core.security import current_user_dependency, MANAGERS
 
-# --- 1. Konfiguracja Bazy Danych i SQLAlchemy ---
+MAX_BYTES=1_000_000
+MAX_ROWS=100
+MAX_ADDRESS=500
 
-# Pobierz URL bazy z zmiennej środowiskowej (ustawionej w docker-compose)
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://user:password@postgres/db")
-
-Base = declarative_base()
-engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-# Definicja modelu "Job" (nasz 'kontrakt' danych)
-class Job(Base):
-    __tablename__ = "jobs"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    status = Column(String, default="PENDING", index=True)
-    input_file_path = Column(String, nullable=True) # Ścieżka do pliku w wolumenie
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    result = Column(JSON, nullable=True)
-
-# Funkcja pomocnicza do pobierania sesji DB w endpointach
-def get_db():
-    db = SessionLocal()
+def parse_csv(raw:bytes):
     try:
-        yield db
-    finally:
-        db.close()
+        text=raw.decode("utf-8-sig")
+        rows=csv.reader(io.StringIO(text,newline=""),strict=True)
+        addresses=[]
+        for row in rows:
+            if not row or not any(c.strip() for c in row):continue
+            if len(row)>10:raise ValueError("Too many fields")
+            address=", ".join(c.strip() for c in row if c.strip())
+            if not addresses and address.casefold() in {"adres","address"}:continue
+            if not address or len(address)>MAX_ADDRESS or any(ord(c)<32 for c in address):
+                raise ValueError("Invalid address")
+            addresses.append(address)
+            if len(addresses)>MAX_ROWS:raise ValueError("Too many stops")
+        if not addresses:raise ValueError("Empty file")
+        return addresses
+    except (UnicodeError,csv.Error,ValueError):
+        raise HTTPException(422,"Nieprawidłowy CSV (UTF-8, maks. 100 adresów)")
 
-# --- 2. Konfiguracja RabbitMQ ---
-
-RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq/")
-JOB_QUEUE = "job_queue" # Nazwa naszej kolejki
-
-# --- 3. Inicjalizacja Aplikacji FastAPI ---
-
-app = FastAPI(title="Upload Service")
-
-@app.on_event("startup")
-def on_startup():
-    # Funkcja uruchamiana przy starcie serwera
-    # Czeka, aż baza danych będzie gotowa i tworzy tabelę 'jobs'
-    import time
-    time.sleep(5) # Daj postgresowi chwilę na start
-    Base.metadata.create_all(bind=engine)
-
-# --- 4. Główny Endpoint ---
-
-@app.post("/api/v1/upload", status_code=201)
-async def create_upload_job(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    """
-    Ten endpoint przyjmuje plik CSV, zapisuje go i tworzy zadanie.
-    """
-    # 1. Sprawdź, czy to CSV 
-    if not file.filename.endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Invalid file type. Only CSV accepted.")
-
-    # 2. Wygeneruj unikalne ID i ścieżkę zapisu
-    job_id = uuid.uuid4()
-    # Zapiszemy plik w udostępnionym wolumenie, aby worker miał do niego dostęp
-    file_path = f"/app/shared/uploads/{job_id}_{file.filename}"
-    
-    # Upewnij się, że katalog /app/uploads istnieje
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-
-    # 3. Zapisz plik na dysku (w wolumenie)
+def publish_job(job_id):
+    connection=pika.BlockingConnection(pika.URLParameters(broker_url()))
     try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    finally:
-        file.file.close()
+        channel=connection.channel()
+        channel.queue_declare(queue="job_queue",durable=True)
+        channel.confirm_delivery()
+        channel.basic_publish(exchange="",routing_key="job_queue",body=str(job_id),
+                              mandatory=True,properties=pika.BasicProperties(delivery_mode=2))
+    finally: connection.close()
 
-    # 4. Utwórz wpis w bazie danych
-    new_job = Job(id=job_id, status="PENDING", input_file_path=file_path)
-    db.add(new_job)
-    db.commit()
+def build_app(engine=None, *, root=None, publisher=publish_job):
+    engine=engine or open_engine();signing_key()
+    sessions=session_factory(engine)
+    root=Path(root or os.environ.get("UPLOAD_ROOT","/app/shared/uploads")).resolve()
+    app=FastAPI(title="OptiRoute Upload",version="2.0.0")
+    def get_db():
+        with sessions() as db: yield db
+    current=current_user_dependency(get_db)
 
-    # 5. Wyślij komunikat do RabbitMQ
-    try:
-        connection = pika.BlockingConnection(pika.URLParameters(RABBITMQ_URL))
-        channel = connection.channel()
-        channel.queue_declare(queue=JOB_QUEUE, durable=True) # durable=True = kolejka przetrwa restart
-        
-        channel.basic_publish(
-            exchange='',
-            routing_key=JOB_QUEUE,
-            body=str(job_id), # Wyślij samo ID zlecenia jako string
-            properties=pika.BasicProperties(
-                delivery_mode=2,  # make message persistent
-            )
-        )
-        connection.close()
-    except Exception as e:
-        # Jeśli RabbitMQ zawiedzie, oznacz zadanie jako FAILED
-        db.rollback()
-        db.query(Job).filter(Job.id == job_id).update({"status": "FAILED"})
-        db.commit()
-        raise HTTPException(status_code=500, detail=f"Could not queue job: {e}")
+    @app.get("/health")
+    def health(): return {"status":"ok"}
 
-    # 6. Zwróć ID zadania do frontendu
-    return {"job_id": str(job_id)}
+    @app.post("/api/v1/upload",status_code=201)
+    def create_upload_job(file:UploadFile=File(...),db=Depends(get_db),actor=Depends(current)):
+        if actor.role not in MANAGERS|{"driver"}:raise HTTPException(403,"Brak uprawnień do planowania tras")
+        try:
+            if not (file.filename or "").lower().endswith(".csv"):raise HTTPException(415,"Wymagany CSV")
+            raw=file.file.read(MAX_BYTES+1)
+            if len(raw)>MAX_BYTES:raise HTTPException(413,"Plik za duży")
+            addresses=parse_csv(raw)
+        finally:file.file.close()
+        job_id=uuid.uuid4()
+        root.mkdir(parents=True,exist_ok=True)
+        target=root/f"{job_id}.csv"
+        temp=None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",newline="",dir=root,delete=False) as out:
+                temp=Path(out.name);csv.writer(out).writerows([[address] for address in addresses])
+            os.replace(temp,target);temp=None
+            job=Job(id=job_id,organization_id=actor.organization_id,owner_user_id=actor.id,status="PENDING",input_file_path=str(target))
+            db.add(job);db.commit()
+        except Exception:
+            db.rollback()
+            if temp:temp.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise HTTPException(500,"Nie udało się zapisać zadania")
+        try: publisher(job_id)
+        except Exception:
+            job.status="FAILED";job.result={"error":"Kolejka niedostępna"};db.commit()
+            raise HTTPException(503,"Kolejka jest niedostępna")
+        return {"job_id":str(job_id)}
+    return app
+app=build_app()

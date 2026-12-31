@@ -1,134 +1,111 @@
-version: '3.8'
-
 services:
-  auth-service:
-    build: services/auth-service
-    container_name: optiroute-auth
-    ports:
-      - "8001:8000"
-    environment:
-      - DATABASE_URL=postgresql://optiroute:optiroute123@postgres:5432/optiroute
-    depends_on:
-      - postgres
-    networks:
-      - optiroute-network
-
   postgres:
     image: postgres:15-alpine
-    container_name: optiroute-db
     environment:
       POSTGRES_USER: optiroute
-      POSTGRES_PASSWORD: optiroute123
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: optiroute
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5433:5432"
-    networks:
-      - optiroute-network
-
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U optiroute -d optiroute"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: optiroute-rabbitmq
-    ports:
-      - "5672:5672"
-      - "15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: optiroute
-      RABBITMQ_DEFAULT_PASS: optiroute123
-    networks:
-      - optiroute-network
-
-  upload-service:
-    build:
-      context: ./services/upload-service
-      dockerfile: Dockerfile
-    environment:
-      DATABASE_URL: postgresql://optiroute:optiroute123@postgres:5432/optiroute
-      RABBITMQ_URL: amqp://optiroute:optiroute123@rabbitmq:5672/
-    volumes:
-      - shared_uploads:/app/shared/uploads
-    depends_on:
-      - postgres
-      - rabbitmq
-    networks:
-      - optiroute-network
-
-  optimization-service:
-    build:
-      context: ./services/optimization-service
-      dockerfile: Dockerfile
-    environment:
-      DATABASE_URL: postgresql://optiroute:optiroute123@postgres:5432/optiroute
-      RABBITMQ_URL: amqp://optiroute:optiroute123@rabbitmq:5672/
-      TOMTOM_API_KEY: "19esvUIUdVPlPeqO7yNKqtlf481fncJT"
-      REDIS_URL: redis://redis:6379
-    volumes:
-      - shared_uploads:/app/shared/uploads
-    depends_on:
-      - postgres
-      - rabbitmq
-      - redis
-    networks:
-      - optiroute-network
-
-  results-service:
-    build:
-      context: ./services/results-service
-      dockerfile: Dockerfile
-    environment:
-      DATABASE_URL: postgresql://optiroute:optiroute123@postgres:5432/optiroute
-    depends_on:
-      - postgres
-    networks:
-      - optiroute-network
-
-  data-aggregator-service:
-    build:
-      context: ./services/data-aggregator-service
-      dockerfile: Dockerfile
-    environment:
-      OPENWEATHERMAP_API_KEY: ""
-      OPENAQ_API_KEY: ""
-    networks:
-      - optiroute-network
-
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    volumes: [rabbitmq_data:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [backend]
   redis:
     image: redis:7-alpine
-    container_name: optiroute-redis
-    ports:
-      - "6379:6379"
-    networks:
-      - optiroute-network
-
-  frontend:
+    networks: [backend]
+  migrate:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    ports:
-      - "5173:5173"
-    networks:
-      - optiroute-network
-
-  nginx:
-    build:
-      context: ./nginx
-      dockerfile: Dockerfile
-    ports:
-      - "80:80"
+      context: .
+      dockerfile: services/auth-service/dockerfile
+    command: ["python", "-m", "optiroute_core.migrate"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
     depends_on:
-      - frontend
-      - upload-service
-      - results-service
-      - data-aggregator-service
-    networks:
-      - optiroute-network
+      postgres: {condition: service_healthy}
+    networks: [backend]
+  auth-service:
+    build:
+      context: .
+      dockerfile: services/auth-service/dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [backend]
+  upload-service:
+    build:
+      context: .
+      dockerfile: services/upload-service/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      RABBITMQ_URL: ${RABBITMQ_URL:?Set RABBITMQ_URL in .env}
+    volumes: [shared_uploads:/app/shared/uploads]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+    networks: [backend]
+  optimization-service:
+    build:
+      context: .
+      dockerfile: services/optimization-service/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      RABBITMQ_URL: ${RABBITMQ_URL:?Set RABBITMQ_URL in .env}
+      TOMTOM_API_KEY: ${TOMTOM_API_KEY:-}
+      GEOCODER_BASE_URL: ${GEOCODER_BASE_URL:-}
+      REDIS_URL: redis://redis:6379
+    volumes: [shared_uploads:/app/shared/uploads]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      rabbitmq: {condition: service_healthy}
+      redis: {condition: service_started}
+    restart: on-failure
+    networks: [backend]
+  results-service:
+    build:
+      context: .
+      dockerfile: services/results-service/Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [backend]
+  data-aggregator-service:
+    build: services/data-aggregator-service
+    environment:
+      OPENWEATHERMAP_API_KEY: ${OPENWEATHERMAP_API_KEY:-}
+    networks: [backend]
+  frontend:
+    build: frontend
+    networks: [frontend_net]
+  nginx:
+    build: nginx
+    # Stage-1 local evaluation only. Production requires TLS and a reviewed ingress.
+    ports: ["127.0.0.1:8080:80"]
+    depends_on: [frontend, auth-service, upload-service, results-service]
+    networks: [frontend_net, backend]
 
 volumes:
   postgres_data:
   shared_uploads:
-  auth_data:
-
+  rabbitmq_data:
 networks:
-  optiroute-network:
-    driver: bridge
+  frontend_net:
+  backend:

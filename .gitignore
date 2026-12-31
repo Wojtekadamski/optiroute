@@ -41,4 +41,7 @@ Thumbs.db
 .idea/
 .vscode/
 .DS_Store
-Thumbs.db
+Thumbs.db.env.*
+!.env.example
+.pytest_cache/
+test-results/

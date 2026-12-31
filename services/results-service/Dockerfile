@@ -1,17 +1,8 @@
-# Użyj oficjalnego, lekkiego obrazu Python
-FROM python:3.11-slim
-
-# Ustaw katalog roboczy wewnątrz kontenera
+FROM python:3.12-slim
 WORKDIR /app
-
-# Skopiuj plik z zależnościami
-COPY ./requirements.txt /app/requirements.txt
-
-# Zainstaluj zależności
-RUN pip install --no-cache-dir --upgrade -r /app/requirements.txt
-
-# Skopiuj resztę kodu aplikacji do kontenera
-COPY ./app /app/app
-
-# Ustaw domyślną komendę
+COPY shared/requirements.txt /app/shared-requirements.txt
+COPY services/results-service/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY shared/optiroute_core /app/optiroute_core
+COPY services/results-service/app /app/app
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

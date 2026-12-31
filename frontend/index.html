@@ -66,8 +66,8 @@
 
     <script>
         setTimeout(() => {
-            const token = localStorage.getItem('optiroute_token');
-            const role = (localStorage.getItem('optiroute_role') || 'user').toLowerCase();
+            const token = sessionStorage.getItem('optiroute_token');
+            const role = (sessionStorage.getItem('optiroute_role') || 'user').toLowerCase();
 
             const redirectByRole = () => {
                 window.location.href = '/panel.html';
