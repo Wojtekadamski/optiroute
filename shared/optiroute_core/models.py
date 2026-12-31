@@ -62,6 +62,8 @@ class RequestEvent(Base):
     organization_id = Column(Uuid, ForeignKey("organizations.id"), nullable=False, index=True)
     actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     previous_status = Column(String(32), nullable=True)
+    action = Column(String(32), nullable=False, default="status", server_default="status")
+    details = Column(JSON, nullable=True)
     status = Column(String(32), nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now())
 

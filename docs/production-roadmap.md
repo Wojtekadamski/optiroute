@@ -31,7 +31,19 @@ zlecenie na rzecz klienta, zmieniać kolejność i ponownie przeliczać trasę.
 - [ ] Fizyczny staging z HTTPS, migracja konkretnych historycznych kont,
   rotacja kluczy w panelach dostawców. Bez danych produkcyjnych.
 
-## Etap 2 — zarządzanie zespołem i zleceniami
+## Etap 2 — zarządzanie zespołem i zleceniami (część operacyjna)
+
+- [x] Dyspozytornia: liczniki, bieżące obciążenie pracowników i bez terminu.
+- [x] Filtrowanie po dniu (lokalnej strefie użytkownika), statusie, pracowniku,
+  wyszukiwaniu tytułów/adresów; kolejność planowanych wizyt.
+- [x] Atomowy masowy przydział i cofnięcie przydziału, kontrola stanu i firmy.
+- [x] Edycja okna wizyty, priorytetu i czasu obsługi przed rozpoczęciem;
+  historia zmian z audytem zarządzających i publicznym zdarzeniem dla klienta.
+- [x] Ograniczony eksport trasy dla dnia lub wizyt bez terminu.
+- [ ] Rzeczywista optymalizacja przejazdów z ograniczeniami i przypisanie
+  wielu pojazdów (odrębny etap 3). Obciążenie oznacza czas obsługi, nie ETA.
+
+### Pozostałe prace etapu 2
 
 Zaproszenia do organizacji, membership z wieloma firmami dla jednego konta,
 odzyskiwanie hasła, bezpieczne sesje HttpOnly, revocation i CSRF.

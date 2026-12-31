@@ -17,18 +17,62 @@
     .tag{background:#dcebef;color:#154854;padding:3px 8px;border-radius:8px;font-size:13px;font-weight:700}
     .muted{color:#516a76;font-size:14px}.msg{min-height:24px;color:#0b756f}.error{color:#b32632}
     [hidden]{display:none!important}.span{grid-column:1/-1}
+    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin-bottom:12px}
+    .kpi{padding:10px 12px;border-radius:12px;background:#edf5f5;border:1px solid #d5e0e3}
+    .kpi strong{display:block;font-size:24px;color:#0b756f}.kpi span{font-size:13px;color:#516a76}
+    .filters{padding:12px;border:1px solid #d5e0e3;background:#f8fbfb;border-radius:12px;margin:12px 0}
+    .filters label{font-size:14px;margin:2px 0}.picker{display:flex;align-items:center;gap:8px;font-size:14px;margin:4px 0}
+    input[type=checkbox]{width:auto;margin:0;accent-color:#0b756f;flex:none}
+    .dispatch-head{display:flex;align-items:center;gap:12px;justify-content:space-between}
+    .workload{display:grid;gap:4px;max-height:250px;overflow:auto}
+    .workload p{margin:0;padding:7px 10px;background:#f2f6f7;border-radius:8px;overflow-wrap:anywhere}
+    .work .row select{flex:1;min-width:130px}
+    .tag[data-status=completed]{background:#d7f0dd;color:#12602d}.tag[data-status=in_progress]{background:#fff0c8;color:#805600}
+    .tag[data-status=cancelled]{background:#fbe2e4;color:#9e3036}.tag[data-status=assigned]{background:#dcecff;color:#1b5697}
+    .batch{background:#e2f1ef;border:1px solid #acd4ce;padding:12px;border-radius:10px;margin:10px 0}
+    dialog{border:1px solid #b2c4cd;border-radius:16px;max-width:min(480px,calc(100vw - 24px));width:100%;padding:20px;color:#142c39}
+    dialog::backdrop{background:#14313a99}dialog h2{margin:0 0 8px} .alert{color:#805600;font-weight:600}
+    .history{border-left:3px solid #d5e0e3;padding-left:14px}.history li{margin:4px 0}
+    .linklike{background:none;color:#0b756f;text-decoration:underline;padding:4px 0}
     @media(max-width:740px){main{grid-template-columns:1fr;padding:12px} .fields{grid-template-columns:1fr} header{padding:12px}section{padding:14px}.row button{flex-grow:1}}
   </style>
 </head>
 <body>
 <header><div><h1>OptiRoute</h1><p id="profile">Ładowanie profilu…</p></div><button id="logout" class="secondary">Wyloguj</button></header>
 <main>
+<section id="dispatchPanel" class="span" hidden>
+  <div class="dispatch-head"><h2>Dyspozytornia</h2><span id="summaryRange" class="muted">Wszystkie terminy</span></div>
+  <div class="kpis" id="kpis"></div>
+  <details open><summary>Obciążenie pracowników</summary>
+  <p class="muted">Liczba aktywnych wizyt i planowana suma czasu obsługi, bez czasu dojazdu.</p>
+  <div class="workload" id="workload"></div></details>
+</section>
 <section id="workspace">
   <div class="row"><h2 id="listTitle" style="flex:1">Zlecenia</h2><button id="refresh" class="secondary">Odśwież</button></div>
-  <p id="message" aria-live="polite" class="msg"></p><div id="orders"></div>
+  <p id="message" aria-live="polite" class="msg"></p>
+  <form id="filters" class="filters">
+    <div class="fields">
+      <label>Wyszukaj<input name="search" maxlength="120" placeholder="Tytuł lub adres"></label>
+      <label>Status<select name="status" aria-label="Filtr statusu"><option value="">Wszystkie</option><option value="active">Aktywne</option><option value="to do">Nowe</option><option value="assigned">Przypisane</option><option value="in_progress">W realizacji</option><option value="completed">Zakończone</option><option value="cancelled">Anulowane</option></select></label>
+      <label>Termin<select name="range" aria-label="Zakres terminu"><option value="all">Wszystkie terminy</option><option value="day">Wybrany dzień</option><option value="unscheduled">Bez ustalonego terminu</option></select></label>
+      <label id="filterDateField" hidden>Dzień<input name="date" type="date"></label>
+      <label id="driverFilterField" hidden>Pracownik<select name="driver" aria-label="Filtr pracownika"><option value="">Wszyscy</option><option value="none">Bez pracownika</option></select></label>
+      <label>Sortuj<select name="sort" aria-label="Sortowanie"><option value="newest">Najnowsze</option><option value="schedule">Termin i priorytet</option></select></label>
+    </div>
+    <div class="row"><button>Zastosuj filtry</button><button type="button" class="secondary" id="resetFilters">Wyczyść</button><button type="button" id="today" class="secondary">Dzisiaj</button></div>
+  </form>
+  <div class="batch" id="batch" hidden>
+    <label class="picker"><input id="selectAll" type="checkbox"> Zaznacz dostępne na stronie</label>
+    <span id="selectedCount" class="muted">0 zaznaczonych</span>
+    <div id="batchActions" hidden>
+      <label>Pracownik<select id="batchDriver" aria-label="Pracownik do przydziału"></select></label>
+      <div class="row"><button type="button" id="batchAssign">Przypisz zaznaczone</button><button type="button" id="batchRelease" class="secondary">Cofnij przydział</button></div>
+    </div>
+  </div>
+  <div id="orders"></div>
   <div class="row"><button id="previous" class="secondary" disabled>Wstecz</button><button id="next" class="secondary">Dalej</button><span id="page" class="muted"></span></div>
   <div class="row" style="margin-top:12px"><button id="route" hidden>Oblicz trasę</button><button id="export" hidden class="secondary">Eksport adresów CSV</button></div>
-  <p id="routeNote" hidden class="muted">Na razie optymalizacja kolejności adresów, bez ograniczeń zmianowych i okien czasowych.</p>
+  <p id="routeNote" hidden class="muted">Obliczanie trasy dotyczy aktywnych wizyt z wybranego zakresu terminu, niezależnie od wyszukiwania/statusu. Kolejność adresów nie uwzględnia jeszcze okien czasowych.</p>
 </section>
 <section id="newOrder" hidden>
   <h2>Nowe zlecenie</h2><form id="requestForm">
@@ -50,5 +94,17 @@
 </form></section>
 <section><h2>Moje konto</h2><form id="passwordForm"><label>Stare hasło<input type="password" name="old_password" required autocomplete="current-password"></label><label>Nowe hasło<input type="password" name="new_password" required minlength="12" maxlength="128" autocomplete="new-password"></label><button>Zmień hasło</button></form></section>
 </main>
+<dialog id="scheduleDialog">
+  <h2>Edytuj termin wizyty</h2><p id="scheduleTitle" class="muted"></p>
+  <form id="scheduleForm">
+    <label>Od<input type="datetime-local" name="scheduled_start"></label>
+    <label>Do<input type="datetime-local" name="scheduled_end"></label>
+    <label>Czas obsługi (min)<input type="number" name="service_minutes" min="1" max="480" required></label>
+    <label>Priorytet<select name="priority" aria-label="Priorytet wizyty"><option value="1">Niski</option><option value="2">Normalny</option><option value="3">Wysoki</option></select></label>
+    <p class="muted">Wpisz oba terminy lub pozostaw oba puste. Godziny dotyczą lokalnej strefy czasowej.</p>
+    <p id="scheduleError" class="error" aria-live="polite"></p>
+    <div class="row"><button>Zapisz termin</button><button type="button" class="secondary" id="cancelSchedule">Anuluj</button></div>
+  </form>
+</dialog>
 <script type="module" src="/src/panel.js"></script>
 </body></html>

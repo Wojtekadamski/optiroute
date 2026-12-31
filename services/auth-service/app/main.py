@@ -10,7 +10,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.exc import IntegrityError
 from optiroute_core.config import signing_key
 from optiroute_core.models import Organization, User, Request, RequestEvent, Job, open_engine, session_factory
@@ -57,6 +57,36 @@ class RequestCreate(BaseModel):
                 raise ValueError("Nieprawidłowe okno czasowe")
         return self
 
+class ScheduleChange(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    scheduled_start:datetime|None
+    scheduled_end:datetime|None
+    service_minutes:Annotated[int,Field(ge=1,le=480)]
+    priority:Annotated[int,Field(ge=1,le=3)]
+
+    @model_validator(mode="after")
+    def window(self):
+        if (self.scheduled_start is None)!=(self.scheduled_end is None):
+            raise ValueError("Podaj początek i koniec okna")
+        if self.scheduled_start is not None:
+            if self.scheduled_start.utcoffset() is None or self.scheduled_end.utcoffset() is None:
+                raise ValueError("Wymagana strefa czasowa")
+            if self.scheduled_end <= self.scheduled_start:
+                raise ValueError("Nieprawidłowe okno czasowe")
+        return self
+
+class BulkAssign(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    request_ids:Annotated[list[UUID],Field(min_length=1,max_length=100)]
+    driver_id:Annotated[int,Field(gt=0)]|None
+    @model_validator(mode="after")
+    def unique(self):
+        if len(set(self.request_ids))!=len(self.request_ids):
+            raise ValueError("Powtarzające się zlecenie")
+        return self
+
+OrderStatus=Literal["to do","assigned","in_progress","completed","cancelled","active"]
+
 class Assign(BaseModel):
     model_config=ConfigDict(extra="forbid")
     driver_id:int|None=None
@@ -81,13 +111,46 @@ def request_view(row, actor=None):
     result={key:getattr(row,key) for key in ("id","title","description","location","status","courier_number",
         "user_id","customer_id","assigned_driver_id","scheduled_start","scheduled_end","service_minutes",
         "priority","created_at","organization_id")}
+    for key in ("scheduled_start","scheduled_end","created_at"):result[key]=utc_time(result[key])
     if actor is not None and actor.role=="user":result["courier_number"]=None
     return result
 
-def changed(db,row,actor,status):
+def changed(db,row,actor,status,action="status",details=None):
     db.add(RequestEvent(request_id=row.id,organization_id=actor.organization_id,
-                        actor_id=actor.id,previous_status=row.status,status=status))
+                        actor_id=actor.id,previous_status=row.status,status=status,
+                        action=action,details=details))
     row.status=status
+
+def utc_time(value):
+    # SQLite drops offsets; the canonical DB stores timestamps in UTC.
+    if value is None:return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+def schedule_view(row):
+    return {"scheduled_start":utc_time(row.scheduled_start).isoformat() if row.scheduled_start else None,
+            "scheduled_end":utc_time(row.scheduled_end).isoformat() if row.scheduled_end else None,
+            "service_minutes":row.service_minutes,"priority":row.priority}
+
+def day_filter(q,start,end,unscheduled=False):
+    if (start is None)!=(end is None):
+        raise HTTPException(422,"Podaj oba końce zakresu")
+    if unscheduled and start is not None:
+        raise HTTPException(422,"Wybierz zakres albo wizyty bez terminu")
+    if unscheduled:return q.where(Request.scheduled_start.is_(None))
+    if start is None:return q
+    if start.utcoffset() is None or end.utcoffset() is None or end<=start or (end-start).total_seconds()>32*86400:
+        raise HTTPException(422,"Nieprawidłowy zakres czasowy")
+    return q.where(Request.scheduled_start<end.astimezone(timezone.utc),Request.scheduled_end>start.astimezone(timezone.utc))
+
+def filter_orders(q,status,search,start,end,unscheduled=False):
+    q=day_filter(q,start,end,unscheduled)
+    if status=="active":q=q.where(Request.status.in_(["to do","assigned","in_progress"]))
+    elif status:q=q.where(Request.status==status)
+    if search and search.strip():
+        term=search.strip().lower()
+        q=q.where(or_(func.lower(Request.title).contains(term,autoescape=True),
+                      func.lower(Request.location).contains(term,autoescape=True)))
+    return q
 
 def build_app(engine=None):
     engine=engine or open_engine()
@@ -123,8 +186,9 @@ def build_app(engine=None):
         return actor.role in MANAGERS or (actor.role=="driver" and row.assigned_driver_id==actor.id) or (
             actor.role=="user" and row.customer_id==actor.id)
 
-    def page(db,q,limit,offset):
-        return db.scalars(q.order_by(Request.created_at.desc(),Request.id).limit(limit).offset(offset)).all()
+    def page(db,q,limit,offset,sort="newest"):
+        ordering=(Request.scheduled_start.asc().nulls_last(),Request.priority.desc(),Request.id) if sort=="schedule" else (Request.created_at.desc(),Request.id)
+        return db.scalars(q.order_by(*ordering).limit(limit).offset(offset)).all()
 
     @app.get("/health")
     def health(): return {"status":"ok"}
@@ -210,33 +274,94 @@ def build_app(engine=None):
             if customer_id is not None:scoped_user(db,actor,customer_id,"user")
         row=Request(title=data.title,description=data.description,location=data.location,
                     user_id=actor.id,customer_id=customer_id,organization_id=actor.organization_id,
-                    scheduled_start=data.scheduled_start,scheduled_end=data.scheduled_end,
+                    scheduled_start=utc_time(data.scheduled_start),scheduled_end=utc_time(data.scheduled_end),
                     service_minutes=data.service_minutes,priority=data.priority,status="to do")
         db.add(row);db.flush()
         db.add(RequestEvent(request_id=row.id,organization_id=actor.organization_id,
-                            actor_id=actor.id,status="to do"))
+                            actor_id=actor.id,status="to do",action="created"))
         db.commit()
         return request_view(row,actor)
 
     @app.get("/requests/mine")
-    def mine(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+    def mine(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
+             status:OrderStatus|None=None,search:str=Query("",max_length=120),start:datetime|None=None,end:datetime|None=None,
+             unscheduled:bool=False,sort:Literal["newest","schedule"]="newest"):
         q=select(Request).where(Request.organization_id==actor.organization_id)
         if actor.role in MANAGERS:q=q.where(Request.user_id==actor.id)
         elif actor.role=="user":q=q.where(Request.customer_id==actor.id)
         else:raise HTTPException(403,"Brak uprawnień")
-        return [request_view(r,actor) for r in page(db,q,limit,offset)]
+        q=filter_orders(q,status,search,start,end,unscheduled)
+        return [request_view(r,actor) for r in page(db,q,limit,offset,sort)]
 
     @app.get("/requests/assigned")
-    def assigned(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+    def assigned(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
+                 status:OrderStatus|None=None,search:str=Query("",max_length=120),start:datetime|None=None,end:datetime|None=None,
+                 unscheduled:bool=False,sort:Literal["newest","schedule"]="schedule"):
         if actor.role!="driver":raise HTTPException(403,"Brak uprawnień")
         q=select(Request).where(Request.organization_id==actor.organization_id,Request.assigned_driver_id==actor.id)
-        return [request_view(r,actor) for r in page(db,q,limit,offset)]
+        q=filter_orders(q,status,search,start,end,unscheduled)
+        return [request_view(r,actor) for r in page(db,q,limit,offset,sort)]
 
     @app.get("/admin/requests")
-    def all_requests(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0)):
+    def all_requests(actor=Depends(current),db=Depends(get_db),limit:int=Query(100,ge=1,le=500),offset:int=Query(0,ge=0),
+                     status:OrderStatus|None=None,search:str=Query("",max_length=120),start:datetime|None=None,end:datetime|None=None,
+                     unscheduled:bool=False,driver_id:int|None=Query(None,gt=0),unassigned:bool=False,
+                     sort:Literal["newest","schedule"]="newest"):
         require_manager(actor)
         q=select(Request).where(Request.organization_id==actor.organization_id)
-        return [request_view(r,actor) for r in page(db,q,limit,offset)]
+        if driver_id is not None:
+            if unassigned:raise HTTPException(422,"Wybierz jeden filtr pracownika")
+            scoped_user(db,actor,driver_id,"driver")
+            q=q.where(Request.assigned_driver_id==driver_id)
+        elif unassigned:q=q.where(Request.assigned_driver_id.is_(None))
+        q=filter_orders(q,status,search,start,end,unscheduled)
+        return [request_view(r,actor) for r in page(db,q,limit,offset,sort)]
+
+    @app.get("/admin/dispatch")
+    def dispatch(actor=Depends(current),db=Depends(get_db),start:datetime|None=None,end:datetime|None=None,unscheduled:bool=False):
+        require_manager(actor)
+        q=day_filter(select(Request).where(Request.organization_id==actor.organization_id),start,end,unscheduled).subquery()
+        counts=dict(db.execute(select(q.c.status,func.count()).group_by(q.c.status)).all())
+        pending=db.execute(select(q.c.assigned_driver_id,func.count(),func.coalesce(func.sum(q.c.service_minutes),0))
+            .where(q.c.status.in_(["assigned","in_progress","to do"])).group_by(q.c.assigned_driver_id)).all()
+        workload={uid:{"visits":n,"service_minutes":m} for uid,n,m in pending}
+        drivers=db.scalars(select(User).where(User.organization_id==actor.organization_id,User.role=="driver").order_by(User.id)).all()
+        return {"counts":counts,"unassigned":workload.get(None,{"visits":0,"service_minutes":0}),
+                "drivers":[{"id":u.id,"name":u.name+" "+u.surname,**workload.get(u.id,{"visits":0,"service_minutes":0})} for u in drivers]}
+
+    @app.post("/admin/requests/bulk-assign")
+    def bulk_assign(data:BulkAssign,actor=Depends(current),db=Depends(get_db)):
+        require_manager(actor)
+        driver=scoped_user(db,actor,data.driver_id,"driver") if data.driver_id is not None else None
+        rows=db.scalars(select(Request).where(Request.organization_id==actor.organization_id,
+               Request.id.in_(data.request_ids)).order_by(Request.id).with_for_update()).all()
+        if len(rows)!=len(data.request_ids):raise HTTPException(404,"Nie znaleziono wszystkich zleceń")
+        if any(row.status not in {"to do","assigned"} for row in rows):
+            raise HTTPException(409,"Zaznacz tylko nowe lub przypisane zlecenia")
+        target=driver.id if driver else None
+        updated=0
+        for row in rows:
+            if row.assigned_driver_id==target and row.status==("assigned" if driver else "to do"):continue
+            previous=row.assigned_driver_id
+            row.assigned_driver_id=target;row.courier_number=driver.email if driver else None
+            changed(db,row,actor,"assigned" if driver else "to do","assigned" if driver else "unassigned",
+                    {"from_driver_id":previous,"to_driver_id":target})
+            updated+=1
+        db.commit()
+        return {"updated":updated,"requests":[request_view(r,actor) for r in rows]}
+
+    @app.patch("/admin/requests/{request_id}/schedule")
+    def schedule(request_id:UUID,data:ScheduleChange,actor=Depends(current),db=Depends(get_db)):
+        require_manager(actor)
+        row=scoped_request(db,actor,request_id,lock=True)
+        if row.status not in {"to do","assigned"}:raise HTTPException(409,"Nie można zmienić terminu rozpoczętego lub zamkniętego zlecenia")
+        before=schedule_view(row)
+        row.scheduled_start=utc_time(data.scheduled_start);row.scheduled_end=utc_time(data.scheduled_end)
+        row.priority=data.priority;row.service_minutes=data.service_minutes
+        after=schedule_view(row)
+        if before!=after:changed(db,row,actor,row.status,"rescheduled",{"before":before,"after":after})
+        db.commit()
+        return request_view(row,actor)
 
     @app.patch("/admin/requests/{request_id}/assign")
     def assign(request_id:UUID,data:Assign,actor=Depends(current),db=Depends(get_db)):
@@ -248,8 +373,10 @@ def build_app(engine=None):
             driver=db.scalar(select(User).where(User.email==email_normal(data.courier_number),
                                 User.organization_id==actor.organization_id,User.role=="driver"))
             if not driver:raise HTTPException(404,"Nie znaleziono pracownika")
+        previous=row.assigned_driver_id
+        if previous==driver.id and row.status=="assigned":return request_view(row,actor)
         row.assigned_driver_id=driver.id;row.courier_number=driver.email
-        changed(db,row,actor,"assigned");db.commit()
+        changed(db,row,actor,"assigned","assigned",{"from_driver_id":previous,"to_driver_id":driver.id});db.commit()
         return request_view(row,actor)
 
     @app.patch("/requests/{request_id}/status")
@@ -270,7 +397,8 @@ def build_app(engine=None):
         if not can_view(row,actor):raise HTTPException(404,"Nie znaleziono zlecenia")
         events=db.scalars(select(RequestEvent).where(RequestEvent.request_id==row.id,
                          RequestEvent.organization_id==actor.organization_id).order_by(RequestEvent.created_at,RequestEvent.id)).all()
-        return [{"status":e.status,"previous_status":e.previous_status,"created_at":e.created_at} for e in events]
+        return [{"status":e.status,"previous_status":e.previous_status,"created_at":utc_time(e.created_at),
+                 "action":e.action,**({"actor_id":e.actor_id,"details":e.details} if actor.role in MANAGERS else {})} for e in events]
 
     @app.delete("/admin/requests/{request_id}",status_code=204)
     def cancel(request_id:UUID,actor=Depends(current),db=Depends(get_db)):
@@ -280,9 +408,10 @@ def build_app(engine=None):
         changed(db,row,actor,"cancelled");db.commit()
         return Response(status_code=204)
 
-    def export_rows(db,q):
+    def export_rows(db,q,max_rows=500):
         # Ephemeral per-response CSV; do not write private addresses to shared exports.
-        rows=db.scalars(q.order_by(Request.created_at).limit(500)).all()
+        rows=db.scalars(q.order_by(Request.scheduled_start.asc().nulls_last(),Request.priority.desc(),Request.id).limit(max_rows+1)).all()
+        if len(rows)>max_rows:raise HTTPException(422,"Zbyt wiele wizyt. Zawęź zakres.")
         out=io.StringIO();writer=csv.writer(out)
         for row in rows:
             address=row.location
@@ -297,10 +426,11 @@ def build_app(engine=None):
                            Request.status.in_(["to do","assigned"])))
 
     @app.get("/requests/assigned/export")
-    def export_assigned(actor=Depends(current),db=Depends(get_db)):
+    def export_assigned(actor=Depends(current),db=Depends(get_db),start:datetime|None=None,end:datetime|None=None,unscheduled:bool=False):
         if actor.role!="driver":raise HTTPException(403,"Brak uprawnień")
-        return export_rows(db,select(Request).where(Request.organization_id==actor.organization_id,
-                           Request.assigned_driver_id==actor.id,Request.status.in_(["assigned","in_progress"])))
+        q=select(Request).where(Request.organization_id==actor.organization_id,
+                           Request.assigned_driver_id==actor.id,Request.status.in_(["assigned","in_progress"]))
+        return export_rows(db,day_filter(q,start,end,unscheduled),100)
 
     @app.get("/geocode/search")
     def geocode_search(q:str=Query(min_length=3,max_length=200),actor=Depends(current)):
